@@ -32,11 +32,15 @@ migrate_working_dir/
 /build/
 **/build/
 /dist/
+coverage/
 
 # Slate runtime data, portable storage & encrypted/local credentials
 slate_data/
 .slate/
 vault.enc
+trusted_device.enc
+.device_key
+remote_endpoints.json
 webdav_profiles.json
 workspace_state.json
 remote_cache/

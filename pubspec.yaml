@@ -1,0 +1,35 @@
+name: slate
+description: Local-first classroom whiteboard and mind-mapping tool built with Flutter.
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cryptography: ^2.9.0
+  file_picker: ^8.3.7
+  markdraw: ^0.2.0
+  material_ui: ^1.0.0
+  mind_map_flutter: ^1.1.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+dependency_overrides:
+  # markdraw 0.2.0 constrains re_editor to ^0.8.0 (missing TextInputClient.onFocusReceived
+  # in Flutter 3.44+) and passes the legacy `sperator:` parameter renamed in 0.10.0.
+  # 0.9.0 includes the Flutter 3.44+ fix while preserving `sperator:`.
+  re_editor: 0.9.0
+  # Local override of mind_map_flutter 1.1.1 adding dedicated vector node icons.
+  mind_map_flutter:
+    path: packages/mind_map_flutter
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/logo/slate_logo.png
