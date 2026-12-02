@@ -1,9 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
   <title>Slate Logo</title>
   <defs>
-    <clipPath id="slate-squircle">
-      <rect x="0" y="0" width="1024" height="1024" rx="229" ry="229" />
-    </clipPath>
     <clipPath id="stem-flush-bottom">
       <rect x="0" y="0" width="1024" height="781" />
     </clipPath>
@@ -13,64 +10,58 @@
     </linearGradient>
   </defs>
 
-  <!-- Matte Charcoal Slate Squircle Background -->
-  <g clip-path="url(#slate-squircle)">
-    <rect x="0" y="0" width="1024" height="1024" fill="url(#slate-bg)" />
+  <!-- Full-bleed Matte Charcoal Slate Square Background (no baked-in corners/borders) -->
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#slate-bg)" />
 
-    <!-- Distinct Tonal Chalkboard Interior Surface -->
+  <!-- Distinct Tonal Chalkboard Interior Surface -->
+  <path
+    d="M 176 739 V 286 A 40 40 0 0 1 216 246 H 808 A 40 40 0 0 1 848 286 V 739 Z"
+    fill="#2B3444"
+  />
+
+  <!-- Classroom Blackboard Frame (Left, Top, Right) -->
+  <path
+    d="M 158 740 V 286 A 58 58 0 0 1 216 228 H 808 A 58 58 0 0 1 866 286 V 740"
+    stroke="#F3F2EE"
+    stroke-width="40"
+    stroke-linecap="butt"
+    stroke-linejoin="round"
+  />
+
+  <!-- Bottom Chalk Tray (Left Segment) -->
+  <path
+    d="M 96 739 H 282 L 274 781 H 96 A 12 12 0 0 1 84 769 V 751 A 12 12 0 0 1 96 739 Z"
+    fill="#F3F2EE"
+  />
+
+  <!-- Bottom Chalk Tray (Right Segment) -->
+  <path
+    d="M 374 739 H 928 A 12 12 0 0 1 940 751 V 769 A 12 12 0 0 1 928 781 H 366 L 374 739 Z"
+    fill="#F3F2EE"
+  />
+
+  <!-- Resting Chalk Stick on Bottom-Right Tray -->
+  <rect x="652" y="694" width="152" height="28" rx="7" fill="#F3F2EE" />
+
+  <!-- Cobalt Blue Mind-Map Branching Curve -->
+  <g clip-path="url(#stem-flush-bottom)">
     <path
-      d="M 176 739 V 286 A 40 40 0 0 1 216 246 H 808 A 40 40 0 0 1 848 286 V 739 Z"
-      fill="#2B3444"
+      d="M 320 792 C 344 585 432 414 596 376"
+      stroke="#3B82F6"
+      stroke-width="42"
+      stroke-linecap="butt"
+      stroke-linejoin="round"
     />
-
-    <!-- Classroom Blackboard Frame (Left, Top, Right) -->
     <path
-      d="M 158 740 V 286 A 58 58 0 0 1 216 228 H 808 A 58 58 0 0 1 866 286 V 740"
-      stroke="#F3F2EE"
+      d="M 358 618 C 420 550 502 536 596 544"
+      stroke="#3B82F6"
       stroke-width="40"
       stroke-linecap="butt"
       stroke-linejoin="round"
     />
-
-    <!-- Bottom Chalk Tray (Left Segment) -->
-    <path
-      d="M 96 739 H 282 L 274 781 H 96 A 12 12 0 0 1 84 769 V 751 A 12 12 0 0 1 96 739 Z"
-      fill="#F3F2EE"
-    />
-
-    <!-- Bottom Chalk Tray (Right Segment) -->
-    <path
-      d="M 374 739 H 928 A 12 12 0 0 1 940 751 V 769 A 12 12 0 0 1 928 781 H 366 L 374 739 Z"
-      fill="#F3F2EE"
-    />
-
-    <!-- Resting Chalk Stick on Bottom-Right Tray -->
-    <rect x="652" y="694" width="152" height="28" rx="7" fill="#F3F2EE" />
-
-    <!-- Cobalt Blue Mind-Map Branching Curve -->
-    <g clip-path="url(#stem-flush-bottom)">
-      <!-- Main rising stem -> Upper branch -->
-      <path
-        d="M 320 792 C 344 585 432 414 596 376"
-        stroke="#3B82F6"
-        stroke-width="42"
-        stroke-linecap="butt"
-        stroke-linejoin="round"
-      />
-      <!-- Lower fork branch -->
-      <path
-        d="M 358 618 C 420 550 502 536 596 544"
-        stroke="#3B82F6"
-        stroke-width="40"
-        stroke-linecap="butt"
-        stroke-linejoin="round"
-      />
-    </g>
-
-    <!-- Upper Hollow Node -->
-    <circle cx="648" cy="374" r="52" stroke="#3B82F6" stroke-width="38" fill="#2B3444" />
-
-    <!-- Lower Hollow Node -->
-    <circle cx="648" cy="544" r="52" stroke="#3B82F6" stroke-width="38" fill="#2B3444" />
   </g>
+
+  <!-- Hollow Nodes -->
+  <circle cx="648" cy="374" r="52" stroke="#3B82F6" stroke-width="38" fill="#2B3444" />
+  <circle cx="648" cy="544" r="52" stroke="#3B82F6" stroke-width="38" fill="#2B3444" />
 </svg>
