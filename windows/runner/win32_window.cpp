@@ -2,6 +2,7 @@
 
 #include <dwmapi.h>
 #include <flutter_windows.h>
+#include <windowsx.h>
 
 #include "resource.h"
 
@@ -146,6 +147,15 @@ bool Win32Window::Create(const std::wstring& title,
 
   UpdateTheme(window);
 
+  // Extend the client area into the non-client frame so the Flutter UI
+  // reaches the very top edge while keeping native DWM shadows, rounded
+  // corners (Windows 11), and Aero Snap.
+  const MARGINS frame_margins = {0, 0, 1, 0};
+  DwmExtendFrameIntoClientArea(window, &frame_margins);
+  SetWindowPos(window, nullptr, 0, 0, 0, 0,
+               SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                   SWP_NOACTIVATE);
+
   return OnCreate();
 }
 
@@ -179,6 +189,49 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
+    case WM_NCCALCSIZE: {
+      if (wparam == TRUE) {
+        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+        if (IsZoomed(hwnd)) {
+          HMONITOR monitor =
+              MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+          MONITORINFO monitor_info{};
+          monitor_info.cbSize = sizeof(monitor_info);
+          if (GetMonitorInfo(monitor, &monitor_info)) {
+            params->rgrc[0] = monitor_info.rcWork;
+          }
+        }
+        return 0;
+      }
+      break;
+    }
+
+    case WM_NCHITTEST: {
+      if (!IsZoomed(hwnd)) {
+        POINT cursor = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        RECT window_rect{};
+        GetWindowRect(hwnd, &window_rect);
+        const UINT dpi = FlutterDesktopGetDpiForMonitor(
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+        const int border = Scale(6, dpi / 96.0);
+
+        const bool on_left = cursor.x < window_rect.left + border;
+        const bool on_right = cursor.x >= window_rect.right - border;
+        const bool on_top = cursor.y < window_rect.top + border;
+        const bool on_bottom = cursor.y >= window_rect.bottom - border;
+
+        if (on_top && on_left) return HTTOPLEFT;
+        if (on_top && on_right) return HTTOPRIGHT;
+        if (on_bottom && on_left) return HTBOTTOMLEFT;
+        if (on_bottom && on_right) return HTBOTTOMRIGHT;
+        if (on_top) return HTTOP;
+        if (on_bottom) return HTBOTTOM;
+        if (on_left) return HTLEFT;
+        if (on_right) return HTRIGHT;
+      }
+      return HTCLIENT;
+    }
+
     case WM_DESTROY:
       window_handle_ = nullptr;
       Destroy();

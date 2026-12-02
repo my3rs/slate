@@ -25,6 +25,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  SetupWindowChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -40,11 +41,68 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  window_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
 
   Win32Window::OnDestroy();
+}
+
+void FlutterWindow::SetupWindowChannel() {
+  window_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "slate/window",
+          &flutter::StandardMethodCodec::GetInstance());
+
+  window_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        HWND hwnd = GetHandle();
+        if (!hwnd) {
+          result->Success();
+          return;
+        }
+        const std::string& method = call.method_name();
+        if (method == "startDragging") {
+          ReleaseCapture();
+          SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+          result->Success();
+        } else if (method == "handleTitleBarDoubleClick" ||
+                   method == "toggleMaximize") {
+          ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+          result->Success();
+        } else if (method == "minimize") {
+          ShowWindow(hwnd, SW_MINIMIZE);
+          result->Success();
+        } else if (method == "close") {
+          PostMessage(hwnd, WM_CLOSE, 0, 0);
+          result->Success();
+        } else if (method == "getWindowState") {
+          result->Success(flutter::EncodableValue(CurrentWindowState()));
+        } else {
+          result->NotImplemented();
+        }
+      });
+}
+
+flutter::EncodableMap FlutterWindow::CurrentWindowState() const {
+  HWND hwnd = const_cast<FlutterWindow*>(this)->GetHandle();
+  const bool maximized = hwnd ? (IsZoomed(hwnd) != FALSE) : false;
+  return flutter::EncodableMap{
+      {flutter::EncodableValue("isFullScreen"),
+       flutter::EncodableValue(false)},
+      {flutter::EncodableValue("isMaximized"),
+       flutter::EncodableValue(maximized)},
+  };
+}
+
+void FlutterWindow::NotifyWindowStateChanged() {
+  if (!window_channel_) return;
+  window_channel_->InvokeMethod(
+      "onWindowStateChanged",
+      std::make_unique<flutter::EncodableValue>(CurrentWindowState()));
 }
 
 LRESULT
@@ -65,6 +123,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;
+    case WM_SIZE: {
+      const bool maximized = IsZoomed(hwnd) != FALSE;
+      if (maximized != last_maximized_) {
+        last_maximized_ = maximized;
+        NotifyWindowStateChanged();
+      }
+      break;
+    }
   }
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
