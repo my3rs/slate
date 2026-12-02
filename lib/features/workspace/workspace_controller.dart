@@ -99,6 +99,10 @@ class WorkspaceController extends ChangeNotifier {
       <String, TabExportHandlers>{};
   final Map<String, TabViewActions> _viewActions = <String, TabViewActions>{};
 
+  static const double defaultSidebarWidth = 248.0;
+  static const double minSidebarWidth = 180.0;
+  static const double maxSidebarWidth = 480.0;
+
   Timer? _autoSaveTimer;
   bool _disposed = false;
   int _sequence = 0;
@@ -107,12 +111,17 @@ class WorkspaceController extends ChangeNotifier {
   bool _isPresentationMode = false;
   bool _isSidebarOpen = false;
   bool _sidebarOpenByDefault = false;
+  double _sidebarWidth = defaultSidebarWidth;
   bool _autoSaveEnabled = true;
   StorageSourceMode _storageSourceMode = StorageSourceMode.local;
 
   String? _workspaceFolderPath;
   String _localSubPath = '';
   List<WorkspaceFileEntry> _workspaceFiles = const <WorkspaceFileEntry>[];
+  final Set<String> _expandedLocalFolders = <String>{};
+  final Set<String> _loadingLocalFolders = <String>{};
+  final Map<String, List<WorkspaceFileEntry>> _localFolderChildren =
+      <String, List<WorkspaceFileEntry>>{};
   List<String> _recentFilePaths = const <String>[];
 
   // Headscale WebDAV remote state
@@ -120,6 +129,10 @@ class WorkspaceController extends ChangeNotifier {
   String? _activeWebdavProfileId;
   String _remoteSubPath = '';
   List<WebDavRemoteEntry> _remoteFiles = const <WebDavRemoteEntry>[];
+  final Set<String> _expandedRemoteFolders = <String>{};
+  final Set<String> _loadingRemoteFolders = <String>{};
+  final Map<String, List<WebDavRemoteEntry>> _remoteFolderChildren =
+      <String, List<WebDavRemoteEntry>>{};
   bool _isRemoteLoading = false;
   bool _isRemoteOnline = false;
   String? _remoteErrorMessage;
@@ -135,6 +148,7 @@ class WorkspaceController extends ChangeNotifier {
   bool get isPresentationMode => _isPresentationMode;
   bool get isSidebarOpen => _isSidebarOpen;
   bool get sidebarOpenByDefault => _sidebarOpenByDefault;
+  double get sidebarWidth => _sidebarWidth;
   bool get autoSaveEnabled => _autoSaveEnabled;
   StorageSourceMode get storageSourceMode => _storageSourceMode;
   bool get isPortableMode => SlateDataPaths.instance.isPortableMode;
@@ -155,6 +169,14 @@ class WorkspaceController extends ChangeNotifier {
 
   List<WorkspaceFileEntry> get workspaceFiles =>
       List<WorkspaceFileEntry>.unmodifiable(_workspaceFiles);
+  bool isLocalFolderExpanded(String folderPath) =>
+      _expandedLocalFolders.contains(folderPath);
+  bool isLocalFolderLoading(String folderPath) =>
+      _loadingLocalFolders.contains(folderPath);
+  List<WorkspaceFileEntry> localFolderChildren(String folderPath) =>
+      List<WorkspaceFileEntry>.unmodifiable(
+        _localFolderChildren[folderPath] ?? const <WorkspaceFileEntry>[],
+      );
   List<String> get recentFilePaths =>
       List<String>.unmodifiable(_recentFilePaths);
 
@@ -172,6 +194,14 @@ class WorkspaceController extends ChangeNotifier {
 
   List<WebDavRemoteEntry> get remoteFiles =>
       List<WebDavRemoteEntry>.unmodifiable(_remoteFiles);
+  bool isRemoteFolderExpanded(String relativePath) =>
+      _expandedRemoteFolders.contains(relativePath);
+  bool isRemoteFolderLoading(String relativePath) =>
+      _loadingRemoteFolders.contains(relativePath);
+  List<WebDavRemoteEntry> remoteFolderChildren(String relativePath) =>
+      List<WebDavRemoteEntry>.unmodifiable(
+        _remoteFolderChildren[relativePath] ?? const <WebDavRemoteEntry>[],
+      );
   bool get isRemoteLoading => _isRemoteLoading;
   bool get isRemoteOnline => _isRemoteOnline;
   String? get remoteErrorMessage => _remoteErrorMessage;
@@ -200,7 +230,8 @@ class WorkspaceController extends ChangeNotifier {
     _serializers[tabId] = serializer;
   }
 
-  void unregisterSerializer(String tabId) {
+  void unregisterSerializer(String tabId, {DocumentSerializer? expected}) {
+    if (expected != null && _serializers[tabId] != expected) return;
     _serializers.remove(tabId);
   }
 
@@ -395,6 +426,23 @@ class WorkspaceController extends ChangeNotifier {
     _sidebarOpenByDefault = !_sidebarOpenByDefault;
     notifyListeners();
     unawaited(_persistState());
+  }
+
+  void setSidebarWidth(double width, {bool persist = false}) {
+    final clamped =
+        width.clamp(minSidebarWidth, maxSidebarWidth).toDouble();
+    final changed = (_sidebarWidth - clamped).abs() > 0.01;
+    if (changed) {
+      _sidebarWidth = clamped;
+      notifyListeners();
+    }
+    if (persist) {
+      unawaited(_persistState());
+    }
+  }
+
+  void resetSidebarWidth() {
+    setSidebarWidth(defaultSidebarWidth, persist: true);
   }
 
   void toggleAutoSave() {
@@ -592,12 +640,48 @@ class WorkspaceController extends ChangeNotifier {
     if (_activeWebdavProfileId == profileId) return;
     _activeWebdavProfileId = profileId;
     _remoteSubPath = '';
+    _expandedRemoteFolders.clear();
+    _loadingRemoteFolders.clear();
+    _remoteFolderChildren.clear();
     notifyListeners();
     await _webdavProfileStore.save(
       profiles: _webdavProfiles,
       activeProfileId: _activeWebdavProfileId,
     );
     await refreshRemoteFiles();
+  }
+
+  Future<void> toggleRemoteFolderExpanded(String relativePath) async {
+    if (_expandedRemoteFolders.contains(relativePath)) {
+      _expandedRemoteFolders.remove(relativePath);
+      notifyListeners();
+      return;
+    }
+
+    final profile = activeWebdavProfile;
+    if (profile == null) return;
+
+    _expandedRemoteFolders.add(relativePath);
+    _loadingRemoteFolders.add(relativePath);
+    notifyListeners();
+
+    try {
+      final children = await _webdavClient.listFiles(
+        profile,
+        subPath: relativePath,
+      );
+      if (_disposed || _activeWebdavProfileId != profile.id) return;
+      _remoteFolderChildren[relativePath] = children;
+      _isRemoteOnline = true;
+      _remoteErrorMessage = null;
+    } catch (e) {
+      if (_disposed) return;
+      _expandedRemoteFolders.remove(relativePath);
+      _remoteErrorMessage = e.toString();
+    } finally {
+      _loadingRemoteFolders.remove(relativePath);
+      notifyListeners();
+    }
   }
 
   Future<void> enterRemoteFolder(String relativePath) async {
@@ -613,7 +697,10 @@ class WorkspaceController extends ChangeNotifier {
     await refreshRemoteFiles();
   }
 
-  Future<String> createRemoteFolder(String folderName) async {
+  Future<String> createRemoteFolder(
+    String folderName, {
+    String? parentRelativePath,
+  }) async {
     final profile = activeWebdavProfile;
     if (profile == null) {
       throw const WebDavException('请先配置 WebDAV 连接');
@@ -622,8 +709,12 @@ class WorkspaceController extends ChangeNotifier {
     if (clean.isEmpty || clean.contains('/') || clean.contains('\\')) {
       throw const WebDavException('文件夹名称无效');
     }
-    final relPath = _remoteSubPath.isEmpty ? clean : '$_remoteSubPath/$clean';
+    final base = (parentRelativePath ?? _remoteSubPath).trim();
+    final relPath = base.isEmpty ? clean : '$base/$clean';
     await _webdavClient.createDirectory(profile, relPath);
+    if (parentRelativePath != null && parentRelativePath.isNotEmpty) {
+      _expandedRemoteFolders.add(parentRelativePath);
+    }
     await refreshRemoteFiles();
     return '已创建文件夹「$clean」';
   }
@@ -655,6 +746,9 @@ class WorkspaceController extends ChangeNotifier {
     final profile = activeWebdavProfile;
     if (profile == null) {
       _remoteFiles = const <WebDavRemoteEntry>[];
+      _expandedRemoteFolders.clear();
+      _loadingRemoteFolders.clear();
+      _remoteFolderChildren.clear();
       _isRemoteOnline = false;
       _remoteErrorMessage = null;
       notifyListeners();
@@ -670,9 +764,25 @@ class WorkspaceController extends ChangeNotifier {
         profile,
         subPath: _remoteSubPath,
       );
+      if (_disposed || _activeWebdavProfileId != profile.id) return;
       _remoteFiles = list;
       _isRemoteOnline = true;
       _remoteErrorMessage = null;
+
+      final expandedSnapshot = _expandedRemoteFolders.toList(growable: false);
+      for (final folderRelPath in expandedSnapshot) {
+        try {
+          final children = await _webdavClient.listFiles(
+            profile,
+            subPath: folderRelPath,
+          );
+          if (_disposed || _activeWebdavProfileId != profile.id) return;
+          _remoteFolderChildren[folderRelPath] = children;
+        } catch (_) {
+          _expandedRemoteFolders.remove(folderRelPath);
+          _remoteFolderChildren.remove(folderRelPath);
+        }
+      }
     } catch (e) {
       _isRemoteOnline = false;
       _remoteErrorMessage = e.toString();
@@ -1180,11 +1290,41 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> bindWorkspaceFolder() async {
     final folder = await _fileRepository.pickWorkspaceFolder();
     if (folder == null || folder.isEmpty) return;
+    await setWorkspaceFolderPath(folder);
+  }
+
+  /// Sets the local workspace root folder directly (also used in tests).
+  Future<void> setWorkspaceFolderPath(String folder) async {
+    if (folder.isEmpty) return;
     _workspaceFolderPath = folder;
     _localSubPath = '';
+    _expandedLocalFolders.clear();
+    _loadingLocalFolders.clear();
+    _localFolderChildren.clear();
     _isSidebarOpen = true;
     await refreshWorkspaceFiles();
     unawaited(_persistState());
+  }
+
+  Future<void> toggleLocalFolderExpanded(String folderPath) async {
+    if (_expandedLocalFolders.contains(folderPath)) {
+      _expandedLocalFolders.remove(folderPath);
+      notifyListeners();
+      return;
+    }
+
+    _expandedLocalFolders.add(folderPath);
+    _loadingLocalFolders.add(folderPath);
+    notifyListeners();
+
+    try {
+      final children = await _fileRepository.listWorkspaceFiles(folderPath);
+      if (_disposed) return;
+      _localFolderChildren[folderPath] = children;
+    } finally {
+      _loadingLocalFolders.remove(folderPath);
+      notifyListeners();
+    }
   }
 
   Future<void> enterLocalFolder(String folderPath) async {
@@ -1206,13 +1346,19 @@ class WorkspaceController extends ChangeNotifier {
     await refreshWorkspaceFiles();
   }
 
-  Future<String> createLocalFolder(String folderName) async {
-    final parent = _currentLocalDirPath;
+  Future<String> createLocalFolder(
+    String folderName, {
+    String? parentPath,
+  }) async {
+    final parent = parentPath ?? _currentLocalDirPath;
     if (parent == null || parent.isEmpty) {
       throw StateError('请先选择本地文件夹');
     }
     final clean = folderName.trim();
     await _fileRepository.createDirectory(parent, clean);
+    if (parentPath != null && parentPath.isNotEmpty) {
+      _expandedLocalFolders.add(parentPath);
+    }
     await refreshWorkspaceFiles();
     return '已创建文件夹「$clean」';
   }
@@ -1243,10 +1389,24 @@ class WorkspaceController extends ChangeNotifier {
     final folder = _currentLocalDirPath;
     if (folder == null || folder.isEmpty) {
       _workspaceFiles = const <WorkspaceFileEntry>[];
+      _expandedLocalFolders.clear();
+      _loadingLocalFolders.clear();
+      _localFolderChildren.clear();
       notifyListeners();
       return;
     }
     _workspaceFiles = await _fileRepository.listWorkspaceFiles(folder);
+    final expandedSnapshot = _expandedLocalFolders.toList(growable: false);
+    for (final path in expandedSnapshot) {
+      if (await Directory(path).exists()) {
+        _localFolderChildren[path] =
+            await _fileRepository.listWorkspaceFiles(path);
+      } else {
+        _expandedLocalFolders.remove(path);
+        _localFolderChildren.remove(path);
+      }
+    }
+    if (_disposed) return;
     notifyListeners();
   }
 
@@ -1288,6 +1448,9 @@ class WorkspaceController extends ChangeNotifier {
     _autoSaveEnabled = persisted.autoSaveEnabled;
     _sidebarOpenByDefault = persisted.sidebarOpenByDefault;
     _isSidebarOpen = persisted.sidebarOpenByDefault;
+    _sidebarWidth = persisted.sidebarWidth
+        .clamp(minSidebarWidth, maxSidebarWidth)
+        .toDouble();
     _storageSourceMode = persisted.storageSourceMode == 'webdav'
         ? StorageSourceMode.webdav
         : StorageSourceMode.local;
@@ -1366,6 +1529,7 @@ class WorkspaceController extends ChangeNotifier {
         recentFilePaths: _recentFilePaths,
         autoSaveEnabled: _autoSaveEnabled,
         sidebarOpenByDefault: _sidebarOpenByDefault,
+        sidebarWidth: _sidebarWidth,
         storageSourceMode: _storageSourceMode == StorageSourceMode.webdav
             ? 'webdav'
             : 'local',

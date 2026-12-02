@@ -11,6 +11,7 @@ import 'package:slate/core/widgets/m3e_connected_button_group.dart';
 import 'package:slate/core/widgets/m3e_split_button.dart';
 import 'package:slate/data/storage/local_file_repository.dart';
 import 'package:slate/features/workspace/widgets/slate_settings_dialog.dart';
+import 'package:slate/features/workspace/widgets/slate_sidebar.dart';
 import 'package:slate/features/workspace/workspace_controller.dart';
 
 void main() {
@@ -80,6 +81,16 @@ void main() {
 
       controller.toggleThemeMode(Brightness.light);
       expect(controller.themeMode, ThemeMode.dark);
+
+      expect(controller.sidebarWidth, WorkspaceController.defaultSidebarWidth);
+      controller.setSidebarWidth(320);
+      expect(controller.sidebarWidth, 320);
+      controller.setSidebarWidth(50);
+      expect(controller.sidebarWidth, WorkspaceController.minSidebarWidth);
+      controller.setSidebarWidth(900);
+      expect(controller.sidebarWidth, WorkspaceController.maxSidebarWidth);
+      controller.resetSidebarWidth();
+      expect(controller.sidebarWidth, WorkspaceController.defaultSidebarWidth);
       controller.dispose();
     });
   });
@@ -374,6 +385,120 @@ void main() {
       await tester.tap(find.text('不保存'));
       await tester.pumpAndSettle();
       expect(await discardFuture, AppExitResponse.exit);
+    });
+  });
+
+  group('SlateShell sidebar resize', () {
+    testWidgets('resizes sidebar via mouse drag, clamps bounds, and resets on double tap',
+        (tester) async {
+      final controller = WorkspaceController(
+        enableAutoSaveTimer: false,
+        loadPersistedState: false,
+      );
+      controller.toggleSidebar();
+      addTearDown(controller.dispose);
+
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: SlateTheme.light(),
+          builder: (context, child) {
+            // ignore: deprecated_member_use
+            return MaterialUiCompatibilityBridge(child: child!);
+          },
+          home: SlateShell(workspace: controller),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Dismiss first-run dialog if present on host machine.
+      final localModeFinder = find.text('本机模式');
+      if (localModeFinder.evaluate().isNotEmpty) {
+        await tester.tap(localModeFinder);
+        await tester.pumpAndSettle();
+      }
+
+      final sidebarFinder = find.byType(SlateSidebar);
+      final handleFinder =
+          find.byKey(const ValueKey<String>('sidebar_resize_handle'));
+      final toggleFinder =
+          find.byKey(const ValueKey<String>('sidebar_toggle_button'));
+
+      final toggleRectWhileOpen = tester.getRect(toggleFinder);
+      expect(tester.getSize(sidebarFinder).width, 248.0);
+
+      // Drag right by 80px -> width becomes 328px.
+      final dragRight = await tester.startGesture(
+        tester.getCenter(handleFinder),
+        kind: PointerDeviceKind.mouse,
+      );
+      await dragRight.moveBy(const Offset(20, 0));
+      await tester.pump();
+      await dragRight.moveBy(const Offset(60, 0));
+      await tester.pump();
+      await dragRight.up();
+      await tester.pumpAndSettle();
+
+      expect(controller.sidebarWidth, closeTo(328.0, 2.0));
+      expect(tester.getSize(sidebarFinder).width, closeTo(328.0, 2.0));
+
+      // Drag far left -> clamps to minSidebarWidth (180px).
+      final dragLeft = await tester.startGesture(
+        tester.getCenter(handleFinder),
+        kind: PointerDeviceKind.mouse,
+      );
+      await dragLeft.moveBy(const Offset(-20, 0));
+      await tester.pump();
+      await dragLeft.moveBy(const Offset(-280, 0));
+      await tester.pump();
+      await dragLeft.up();
+      await tester.pumpAndSettle();
+
+      expect(controller.sidebarWidth, WorkspaceController.minSidebarWidth);
+      expect(
+        tester.getSize(sidebarFinder).width,
+        WorkspaceController.minSidebarWidth,
+      );
+
+      // Drag far right -> clamps to maxSidebarWidth (480px).
+      final dragFarRight = await tester.startGesture(
+        tester.getCenter(handleFinder),
+        kind: PointerDeviceKind.mouse,
+      );
+      await dragFarRight.moveBy(const Offset(20, 0));
+      await tester.pump();
+      await dragFarRight.moveBy(const Offset(480, 0));
+      await tester.pump();
+      await dragFarRight.up();
+      await tester.pumpAndSettle();
+
+      expect(controller.sidebarWidth, WorkspaceController.maxSidebarWidth);
+      expect(
+        tester.getSize(sidebarFinder).width,
+        WorkspaceController.maxSidebarWidth,
+      );
+
+      // Double tap handle -> resets to default width (248px).
+      final center = tester.getCenter(handleFinder);
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(center);
+      await tester.pumpAndSettle();
+
+      expect(controller.sidebarWidth, WorkspaceController.defaultSidebarWidth);
+      expect(
+        tester.getSize(sidebarFinder).width,
+        WorkspaceController.defaultSidebarWidth,
+      );
+
+      // Toggle button stays at the exact same position after resizing and collapsing.
+      expect(tester.getRect(toggleFinder), toggleRectWhileOpen);
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(controller.isSidebarOpen, isFalse);
+      expect(tester.getRect(toggleFinder), toggleRectWhileOpen);
     });
   });
 }

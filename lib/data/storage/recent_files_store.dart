@@ -10,6 +10,7 @@ class WorkspacePersistenceState {
     this.recentFilePaths = const <String>[],
     this.autoSaveEnabled = true,
     this.sidebarOpenByDefault = false,
+    this.sidebarWidth = 248.0,
     this.storageSourceMode = 'local',
   });
 
@@ -17,6 +18,7 @@ class WorkspacePersistenceState {
   final List<String> recentFilePaths;
   final bool autoSaveEnabled;
   final bool sidebarOpenByDefault;
+  final double sidebarWidth;
 
   /// `'local'` or `'webdav'`.
   final String storageSourceMode;
@@ -62,6 +64,7 @@ class RecentFilesStore {
         recentFilePaths: recent.take(maxRecentCount).toList(growable: false),
         autoSaveEnabled: decoded['autoSaveEnabled'] != false,
         sidebarOpenByDefault: decoded['sidebarOpenByDefault'] == true,
+        sidebarWidth: (decoded['sidebarWidth'] as num?)?.toDouble() ?? 248.0,
         storageSourceMode:
             (decoded['storageSourceMode'] as String?) ?? 'local',
       );
@@ -82,6 +85,7 @@ class RecentFilesStore {
               state.recentFilePaths.take(maxRecentCount).toList(),
           'autoSaveEnabled': state.autoSaveEnabled,
           'sidebarOpenByDefault': state.sidebarOpenByDefault,
+          'sidebarWidth': state.sidebarWidth,
           'storageSourceMode': state.storageSourceMode,
         },
       );
