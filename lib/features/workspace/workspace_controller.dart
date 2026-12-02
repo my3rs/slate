@@ -1,0 +1,1384 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/models/document_type.dart';
+import '../../core/models/tab_document.dart';
+import '../../data/adapters/simple_mind_map_adapter.dart';
+import '../../data/remote/credential_vault.dart';
+import '../../data/remote/remote_cache_store.dart';
+import '../../data/remote/trusted_device_store.dart';
+import '../../data/remote/webdav_client.dart';
+import '../../data/remote/webdav_config.dart';
+import '../../data/storage/local_file_repository.dart';
+import '../../data/storage/recent_files_store.dart';
+import '../../data/storage/slate_data_paths.dart';
+
+typedef DocumentSerializer = String Function();
+
+/// Active workspace storage source configured in Settings.
+enum StorageSourceMode {
+  local,
+  webdav,
+}
+
+/// Export handlers registered by the active Whiteboard or MindMap view.
+class TabExportHandlers {
+  const TabExportHandlers({
+    this.exportPng,
+    this.exportSvg,
+  });
+
+  final Future<Uint8List?> Function({double pixelRatio})? exportPng;
+  final String? Function()? exportSvg;
+}
+
+/// View-level command hooks registered by the active Whiteboard or MindMap view.
+class TabViewActions {
+  const TabViewActions({
+    this.toggleFocusMode,
+    this.resetZoom,
+    this.zoomToFit,
+    this.importLibrary,
+    this.exportLibrary,
+  });
+
+  final VoidCallback? toggleFocusMode;
+  final VoidCallback? resetZoom;
+  final VoidCallback? zoomToFit;
+  final void Function(String content, String fileName)? importLibrary;
+  final String Function()? exportLibrary;
+}
+
+/// Lightweight native ChangeNotifier driving Slate's desktop workspace shell:
+/// multi-tab lifecycle, local folder sidebar, Headscale WebDAV remote library
+/// with local-first cache & ETag conflict protection, auto-save, and presentation mode.
+class WorkspaceController extends ChangeNotifier {
+  WorkspaceController({
+    LocalFileRepository? fileRepository,
+    RecentFilesStore? recentFilesStore,
+    WebDavClient? webdavClient,
+    WebDavProfileStore? webdavProfileStore,
+    RemoteCacheStore? remoteCacheStore,
+    CredentialVault? credentialVault,
+    TrustedDeviceStore? trustedDeviceStore,
+    Duration autoSaveInterval = const Duration(seconds: 30),
+    bool enableAutoSaveTimer = true,
+    bool loadPersistedState = true,
+  })  : _fileRepository = fileRepository ?? const LocalFileRepository(),
+        _recentFilesStore = recentFilesStore ?? const RecentFilesStore(),
+        _webdavClient = webdavClient ?? const WebDavClient(),
+        _webdavProfileStore = webdavProfileStore ?? const WebDavProfileStore(),
+        _remoteCacheStore = remoteCacheStore ?? const RemoteCacheStore(),
+        _credentialVault = credentialVault ?? CredentialVault(),
+        _trustedDeviceStore = trustedDeviceStore ?? TrustedDeviceStore() {
+    _tabs.add(_createUntitledDocument(DocumentType.whiteboard));
+    if (enableAutoSaveTimer) {
+      _autoSaveTimer = Timer.periodic(autoSaveInterval, (_) => _runAutoSave());
+    }
+    if (loadPersistedState) {
+      unawaited(_loadPersistedState());
+    }
+  }
+
+  final LocalFileRepository _fileRepository;
+  final RecentFilesStore _recentFilesStore;
+  final WebDavClient _webdavClient;
+  final WebDavProfileStore _webdavProfileStore;
+  final RemoteCacheStore _remoteCacheStore;
+  final CredentialVault _credentialVault;
+  final TrustedDeviceStore _trustedDeviceStore;
+
+  final List<TabDocument> _tabs = <TabDocument>[];
+  final Map<String, DocumentSerializer> _serializers =
+      <String, DocumentSerializer>{};
+  final Map<String, TabExportHandlers> _exportHandlers =
+      <String, TabExportHandlers>{};
+  final Map<String, TabViewActions> _viewActions = <String, TabViewActions>{};
+
+  Timer? _autoSaveTimer;
+  bool _disposed = false;
+  int _sequence = 0;
+  int _activeIndex = 0;
+  ThemeMode _themeMode = ThemeMode.light;
+  bool _isPresentationMode = false;
+  bool _isSidebarOpen = false;
+  bool _sidebarOpenByDefault = false;
+  bool _autoSaveEnabled = true;
+  StorageSourceMode _storageSourceMode = StorageSourceMode.local;
+
+  String? _workspaceFolderPath;
+  String _localSubPath = '';
+  List<WorkspaceFileEntry> _workspaceFiles = const <WorkspaceFileEntry>[];
+  List<String> _recentFilePaths = const <String>[];
+
+  // Headscale WebDAV remote state
+  List<WebDavProfile> _webdavProfiles = const <WebDavProfile>[];
+  String? _activeWebdavProfileId;
+  String _remoteSubPath = '';
+  List<WebDavRemoteEntry> _remoteFiles = const <WebDavRemoteEntry>[];
+  bool _isRemoteLoading = false;
+  bool _isRemoteOnline = false;
+  String? _remoteErrorMessage;
+  bool _hasCredentialVault = false;
+  String? _sessionVaultPassphrase;
+  bool _isCurrentDeviceTrusted = false;
+
+  List<TabDocument> get tabs => List<TabDocument>.unmodifiable(_tabs);
+  int get activeIndex => _activeIndex;
+  TabDocument? get activeTab =>
+      _tabs.isEmpty ? null : _tabs[_activeIndex.clamp(0, _tabs.length - 1)];
+  ThemeMode get themeMode => _themeMode;
+  bool get isPresentationMode => _isPresentationMode;
+  bool get isSidebarOpen => _isSidebarOpen;
+  bool get sidebarOpenByDefault => _sidebarOpenByDefault;
+  bool get autoSaveEnabled => _autoSaveEnabled;
+  StorageSourceMode get storageSourceMode => _storageSourceMode;
+  bool get isPortableMode => SlateDataPaths.instance.isPortableMode;
+  bool get needsFirstRunModeChoice =>
+      SlateDataPaths.instance.needsFirstRunModeChoice;
+  String? get activeDataDirPath => SlateDataPaths.instance.activeDataDirPath;
+  String? get workspaceFolderPath => _workspaceFolderPath;
+  String get localSubPath => _localSubPath;
+  String? get _currentLocalDirPath {
+    final root = _workspaceFolderPath;
+    if (root == null || root.isEmpty) return null;
+    if (_localSubPath.isEmpty) return root;
+    final sep = Platform.pathSeparator;
+    final normalizedRoot =
+        root.endsWith('/') || root.endsWith('\\') ? root : '$root$sep';
+    return '$normalizedRoot${_localSubPath.replaceAll('/', sep)}';
+  }
+
+  List<WorkspaceFileEntry> get workspaceFiles =>
+      List<WorkspaceFileEntry>.unmodifiable(_workspaceFiles);
+  List<String> get recentFilePaths =>
+      List<String>.unmodifiable(_recentFilePaths);
+
+  List<WebDavProfile> get webdavProfiles =>
+      List<WebDavProfile>.unmodifiable(_webdavProfiles);
+  String? get activeWebdavProfileId => _activeWebdavProfileId;
+  String get remoteSubPath => _remoteSubPath;
+  WebDavProfile? get activeWebdavProfile {
+    if (_activeWebdavProfileId == null) return null;
+    for (final p in _webdavProfiles) {
+      if (p.id == _activeWebdavProfileId) return p;
+    }
+    return _webdavProfiles.isNotEmpty ? _webdavProfiles.first : null;
+  }
+
+  List<WebDavRemoteEntry> get remoteFiles =>
+      List<WebDavRemoteEntry>.unmodifiable(_remoteFiles);
+  bool get isRemoteLoading => _isRemoteLoading;
+  bool get isRemoteOnline => _isRemoteOnline;
+  String? get remoteErrorMessage => _remoteErrorMessage;
+  bool get hasCredentialVault => _hasCredentialVault;
+  bool get isVaultUnlocked => _sessionVaultPassphrase != null;
+  bool get needsVaultUnlock =>
+      _hasCredentialVault && _sessionVaultPassphrase == null;
+  bool get isCurrentDeviceTrusted => _isCurrentDeviceTrusted;
+  int get pendingRemoteSyncCount =>
+      _tabs.where((t) => t.isRemote && t.pendingRemoteSync).length;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _autoSaveTimer?.cancel();
+    super.dispose();
+  }
+
+  void registerSerializer(String tabId, DocumentSerializer serializer) {
+    _serializers[tabId] = serializer;
+  }
+
+  void unregisterSerializer(String tabId) {
+    _serializers.remove(tabId);
+  }
+
+  void registerExportHandlers(String tabId, TabExportHandlers handlers) {
+    _exportHandlers[tabId] = handlers;
+  }
+
+  void unregisterExportHandlers(String tabId) {
+    _exportHandlers.remove(tabId);
+  }
+
+  void registerViewActions(String tabId, TabViewActions actions) {
+    _viewActions[tabId] = actions;
+  }
+
+  void unregisterViewActions(String tabId) {
+    _viewActions.remove(tabId);
+  }
+
+  void createTab(DocumentType type) {
+    final doc = _createUntitledDocument(type);
+    _tabs.add(doc);
+    _activeIndex = _tabs.length - 1;
+    notifyListeners();
+  }
+
+  /// Display label for the currently active target directory (local folder or
+  /// WebDAV profile + subfolder), or `null` when saving should use the OS picker.
+  String? get currentSaveTargetLabel {
+    if (_storageSourceMode == StorageSourceMode.webdav) {
+      final profile = activeWebdavProfile;
+      if (profile == null) return null;
+      return _remoteSubPath.isEmpty
+          ? profile.name
+          : '${profile.name}/$_remoteSubPath';
+    }
+    final root = _workspaceFolderPath;
+    if (root == null || root.isEmpty) return null;
+    final rootName = root.split(RegExp(r'[\\/]')).last;
+    return _localSubPath.isEmpty ? rootName : '$rootName/$_localSubPath';
+  }
+
+  /// Binds an untitled tab to a filename inside the currently browsed local folder.
+  bool bindTabToCurrentLocalFolder(String tabId, String baseName) {
+    final folder = _currentLocalDirPath;
+    final idx = _tabs.indexWhere((t) => t.id == tabId);
+    if (folder == null || folder.isEmpty || idx == -1) return false;
+
+    final tab = _tabs[idx];
+    final cleanName = baseName.trim().isEmpty
+        ? tab.type.defaultUntitledName
+        : baseName.trim();
+    final fileName = '$cleanName${tab.type.defaultExtension}';
+    final sep = Platform.pathSeparator;
+    final normalizedFolder =
+        folder.endsWith('/') || folder.endsWith(r'\') ? folder : '$folder$sep';
+    final fullPath = '$normalizedFolder$fileName';
+
+    _tabs[idx] = tab.copyWith(
+      title: cleanName,
+      filePath: fullPath,
+    );
+    notifyListeners();
+    return true;
+  }
+
+  /// Binds an untitled tab to a filename inside the currently browsed WebDAV folder.
+  bool bindTabToCurrentRemote(String tabId, String baseName) {
+    final profile = activeWebdavProfile;
+    final idx = _tabs.indexWhere((t) => t.id == tabId);
+    if (profile == null || idx == -1) return false;
+
+    final tab = _tabs[idx];
+    final cleanName = baseName.trim().isEmpty
+        ? tab.type.defaultUntitledName
+        : baseName.trim();
+    final fileName = '$cleanName${tab.type.defaultExtension}';
+    final remotePath =
+        _remoteSubPath.isEmpty ? fileName : '$_remoteSubPath/$fileName';
+
+    _tabs[idx] = tab.copyWith(
+      title: cleanName,
+      remoteProfileId: profile.id,
+      remotePath: remotePath,
+      pendingRemoteSync: true,
+    );
+    notifyListeners();
+    return true;
+  }
+
+  /// Creates a new document pre-bound to the currently browsed local folder.
+  void createLocalTabInFolder(DocumentType type, String baseName) {
+    final folder = _currentLocalDirPath;
+    if (folder == null || folder.isEmpty) {
+      createTab(type);
+      return;
+    }
+    final cleanName = baseName.trim().isEmpty
+        ? type.defaultUntitledName
+        : baseName.trim();
+    final fileName = '$cleanName${type.defaultExtension}';
+    final sep = Platform.pathSeparator;
+    final normalizedFolder =
+        folder.endsWith('/') || folder.endsWith('\\') ? folder : '$folder$sep';
+    final fullPath = '$normalizedFolder$fileName';
+
+    _sequence += 1;
+    final doc = TabDocument(
+      id: 'tab_$_sequence',
+      title: cleanName,
+      type: type,
+      filePath: fullPath,
+      isDirty: true,
+    );
+    _tabs.add(doc);
+    _activeIndex = _tabs.length - 1;
+    notifyListeners();
+  }
+
+  void selectTab(int index) {
+    if (index < 0 || index >= _tabs.length || index == _activeIndex) return;
+    _activeIndex = index;
+    notifyListeners();
+  }
+
+  void selectNextTab() {
+    if (_tabs.length <= 1) return;
+    _activeIndex = (_activeIndex + 1) % _tabs.length;
+    notifyListeners();
+  }
+
+  void selectPreviousTab() {
+    if (_tabs.length <= 1) return;
+    _activeIndex = (_activeIndex - 1 + _tabs.length) % _tabs.length;
+    notifyListeners();
+  }
+
+  void closeTab(int index) {
+    if (index < 0 || index >= _tabs.length) return;
+    final removed = _tabs.removeAt(index);
+    _serializers.remove(removed.id);
+    _exportHandlers.remove(removed.id);
+    _viewActions.remove(removed.id);
+
+    if (_tabs.isEmpty) {
+      _tabs.add(_createUntitledDocument(DocumentType.whiteboard));
+      _activeIndex = 0;
+    } else if (_activeIndex >= _tabs.length) {
+      _activeIndex = _tabs.length - 1;
+    } else if (index < _activeIndex) {
+      _activeIndex -= 1;
+    }
+    notifyListeners();
+  }
+
+  void markDirty(String tabId) {
+    final idx = _tabs.indexWhere((t) => t.id == tabId);
+    if (idx == -1 || _tabs[idx].isDirty) return;
+    _tabs[idx] = _tabs[idx].copyWith(isDirty: true);
+    notifyListeners();
+  }
+
+  void setThemeMode(ThemeMode mode) {
+    if (_themeMode == mode) return;
+    _themeMode = mode;
+    notifyListeners();
+  }
+
+  void toggleThemeMode(Brightness currentBrightness) {
+    _themeMode =
+        currentBrightness == Brightness.dark ? ThemeMode.light : ThemeMode.dark;
+    notifyListeners();
+  }
+
+  void togglePresentationMode() {
+    _isPresentationMode = !_isPresentationMode;
+    notifyListeners();
+  }
+
+  void exitPresentationMode() {
+    if (!_isPresentationMode) return;
+    _isPresentationMode = false;
+    notifyListeners();
+  }
+
+  void toggleSidebar() {
+    _isSidebarOpen = !_isSidebarOpen;
+    notifyListeners();
+  }
+
+  void toggleSidebarOpenByDefault() {
+    _sidebarOpenByDefault = !_sidebarOpenByDefault;
+    notifyListeners();
+    unawaited(_persistState());
+  }
+
+  void toggleAutoSave() {
+    _autoSaveEnabled = !_autoSaveEnabled;
+    notifyListeners();
+    unawaited(_persistState());
+  }
+
+  Future<void> setStorageSourceMode(StorageSourceMode mode) async {
+    if (_storageSourceMode == mode) return;
+    _storageSourceMode = mode;
+    notifyListeners();
+    unawaited(_persistState());
+    if (mode == StorageSourceMode.webdav && activeWebdavProfile != null) {
+      await refreshRemoteFiles();
+    }
+  }
+
+  void triggerActiveFocusMode() {
+    final tab = activeTab;
+    if (tab == null) return;
+    _viewActions[tab.id]?.toggleFocusMode?.call();
+  }
+
+  void triggerActiveResetZoom() {
+    final tab = activeTab;
+    if (tab == null) return;
+    _viewActions[tab.id]?.resetZoom?.call();
+  }
+
+  void triggerActiveZoomToFit() {
+    final tab = activeTab;
+    if (tab == null) return;
+    _viewActions[tab.id]?.zoomToFit?.call();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Headscale WebDAV Remote Profile & Local-First Sync
+  // ---------------------------------------------------------------------------
+
+  Future<void> testWebdavConnection(WebDavProfile profile) {
+    return _webdavClient.testConnection(profile);
+  }
+
+  Future<void> saveWebdavProfile(WebDavProfile profile) async {
+    final next = List<WebDavProfile>.of(_webdavProfiles);
+    final idx = next.indexWhere((p) => p.id == profile.id);
+    if (idx == -1) {
+      next.add(profile);
+    } else {
+      next[idx] = profile;
+    }
+    _webdavProfiles = next;
+    _activeWebdavProfileId = profile.id;
+    notifyListeners();
+    await _webdavProfileStore.save(
+      profiles: _webdavProfiles,
+      activeProfileId: _activeWebdavProfileId,
+    );
+    await _syncVaultIfUnlocked();
+    await refreshRemoteFiles();
+  }
+
+  Future<void> deleteWebdavProfile(String profileId) async {
+    _webdavProfiles =
+        _webdavProfiles.where((p) => p.id != profileId).toList(growable: false);
+    if (_activeWebdavProfileId == profileId) {
+      _activeWebdavProfileId =
+          _webdavProfiles.isNotEmpty ? _webdavProfiles.first.id : null;
+      _remoteFiles = const <WebDavRemoteEntry>[];
+      _isRemoteOnline = false;
+    }
+    notifyListeners();
+    await _webdavProfileStore.save(
+      profiles: _webdavProfiles,
+      activeProfileId: _activeWebdavProfileId,
+    );
+    await _syncVaultIfUnlocked();
+  }
+
+  /// Sets or updates the unlock passphrase and encrypts current WebDAV secrets.
+  Future<void> setVaultPassphrase(String passphrase) async {
+    final clean = passphrase.trim();
+    if (clean.isEmpty) {
+      throw const VaultUnlockException('解锁口令不能为空');
+    }
+    _sessionVaultPassphrase = clean;
+    await _syncVaultIfUnlocked(forceWrite: true);
+    _hasCredentialVault = true;
+    if (_isCurrentDeviceTrusted) {
+      final vaultId = await _credentialVault.readVaultId();
+      if (vaultId != null) {
+        await _trustedDeviceStore.savePassphrase(
+          vaultId: vaultId,
+          passphrase: clean,
+        );
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Unlocks `vault.enc` with [passphrase] and restores WebDAV secrets into RAM.
+  /// When [trustDevice] is true, also saves the verified passphrase in this
+  /// device's local encrypted trust store for future automatic unlock.
+  Future<void> unlockVault(
+    String passphrase, {
+    bool trustDevice = false,
+  }) async {
+    final clean = passphrase.trim();
+    final secrets = await _credentialVault.unlock(passphrase: clean);
+    _sessionVaultPassphrase = clean;
+    _applyUnlockedSecrets(secrets);
+    if (trustDevice) {
+      final vaultId = await _credentialVault.readVaultId();
+      if (vaultId != null) {
+        await _trustedDeviceStore.savePassphrase(
+          vaultId: vaultId,
+          passphrase: clean,
+        );
+        _isCurrentDeviceTrusted = true;
+      }
+    }
+    notifyListeners();
+    if (_storageSourceMode == StorageSourceMode.webdav &&
+        activeWebdavProfile != null) {
+      await refreshRemoteFiles();
+    }
+  }
+
+  /// Enables or disables automatic vault unlock on the current device.
+  Future<void> setTrustCurrentDevice(bool trusted) async {
+    final vaultId = await _credentialVault.readVaultId();
+    if (!trusted) {
+      if (vaultId != null) {
+        await _trustedDeviceStore.revokeTrust(vaultId);
+      }
+      _isCurrentDeviceTrusted = false;
+      notifyListeners();
+      return;
+    }
+
+    if (!_hasCredentialVault || vaultId == null) {
+      throw const VaultUnlockException('请先设置 WebDAV 解锁口令');
+    }
+    final passphrase = _sessionVaultPassphrase;
+    if (passphrase == null || passphrase.isEmpty) {
+      throw const VaultUnlockException('请先输入口令解锁后再信任当前设备');
+    }
+    await _trustedDeviceStore.savePassphrase(
+      vaultId: vaultId,
+      passphrase: passphrase,
+    );
+    _isCurrentDeviceTrusted = true;
+    notifyListeners();
+  }
+
+  /// Deletes `vault.enc` and reverts to memory-only session credentials.
+  Future<void> clearVault() async {
+    final vaultId = await _credentialVault.readVaultId();
+    if (vaultId != null) {
+      await _trustedDeviceStore.revokeTrust(vaultId);
+    }
+    await _credentialVault.deleteVault();
+    _sessionVaultPassphrase = null;
+    _hasCredentialVault = false;
+    _isCurrentDeviceTrusted = false;
+    notifyListeners();
+  }
+
+  void _applyUnlockedSecrets(Map<String, String> secrets) {
+    _webdavProfiles = _webdavProfiles.map((p) {
+      final saved = secrets[p.id];
+      return (saved != null && saved.isNotEmpty)
+          ? p.copyWith(password: saved)
+          : p;
+    }).toList(growable: false);
+  }
+
+  Future<void> _syncVaultIfUnlocked({bool forceWrite = false}) async {
+    final passphrase = _sessionVaultPassphrase;
+    if (passphrase == null) return;
+    final secrets = <String, String>{
+      for (final p in _webdavProfiles)
+        if (p.password.isNotEmpty) p.id: p.password,
+    };
+    if (!forceWrite && secrets.isEmpty && !_hasCredentialVault) return;
+    await _credentialVault.saveSecrets(
+      passphrase: passphrase,
+      secrets: secrets,
+    );
+    _hasCredentialVault = true;
+  }
+
+  Future<void> selectWebdavProfile(String profileId) async {
+    if (_activeWebdavProfileId == profileId) return;
+    _activeWebdavProfileId = profileId;
+    _remoteSubPath = '';
+    notifyListeners();
+    await _webdavProfileStore.save(
+      profiles: _webdavProfiles,
+      activeProfileId: _activeWebdavProfileId,
+    );
+    await refreshRemoteFiles();
+  }
+
+  Future<void> enterRemoteFolder(String relativePath) async {
+    _remoteSubPath = relativePath;
+    await refreshRemoteFiles();
+  }
+
+  Future<void> navigateRemoteUp() async {
+    if (_remoteSubPath.isEmpty) return;
+    final parts = _remoteSubPath.split('/')..removeWhere((s) => s.isEmpty);
+    if (parts.isNotEmpty) parts.removeLast();
+    _remoteSubPath = parts.join('/');
+    await refreshRemoteFiles();
+  }
+
+  Future<String> createRemoteFolder(String folderName) async {
+    final profile = activeWebdavProfile;
+    if (profile == null) {
+      throw const WebDavException('请先配置 WebDAV 连接');
+    }
+    final clean = folderName.trim();
+    if (clean.isEmpty || clean.contains('/') || clean.contains('\\')) {
+      throw const WebDavException('文件夹名称无效');
+    }
+    final relPath = _remoteSubPath.isEmpty ? clean : '$_remoteSubPath/$clean';
+    await _webdavClient.createDirectory(profile, relPath);
+    await refreshRemoteFiles();
+    return '已创建文件夹「$clean」';
+  }
+
+  /// Deletes a file on the active WebDAV server, removes its local cache,
+  /// closes any open tab referencing it, and refreshes the remote list.
+  Future<String> deleteRemoteFile(WebDavRemoteEntry entry) async {
+    final profile = activeWebdavProfile;
+    if (profile == null) {
+      throw const WebDavException('请先配置 WebDAV 连接');
+    }
+    if (entry.isDirectory) {
+      throw const WebDavException('暂不支持删除文件夹');
+    }
+    await _webdavClient.deleteFile(profile, entry.relativePath);
+    await _remoteCacheStore.delete(profile.id, entry.relativePath);
+
+    final openIdx = _tabs.indexWhere(
+      (t) => t.remoteProfileId == profile.id && t.remotePath == entry.relativePath,
+    );
+    if (openIdx != -1) {
+      closeTab(openIdx);
+    }
+    await refreshRemoteFiles();
+    return '已删除远端文件「${entry.name}」';
+  }
+
+  Future<void> refreshRemoteFiles() async {
+    final profile = activeWebdavProfile;
+    if (profile == null) {
+      _remoteFiles = const <WebDavRemoteEntry>[];
+      _isRemoteOnline = false;
+      _remoteErrorMessage = null;
+      notifyListeners();
+      return;
+    }
+
+    _isRemoteLoading = true;
+    _remoteErrorMessage = null;
+    notifyListeners();
+
+    try {
+      final list = await _webdavClient.listFiles(
+        profile,
+        subPath: _remoteSubPath,
+      );
+      _remoteFiles = list;
+      _isRemoteOnline = true;
+      _remoteErrorMessage = null;
+    } catch (e) {
+      _isRemoteOnline = false;
+      _remoteErrorMessage = e.toString();
+    } finally {
+      _isRemoteLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// Opens a remote WebDAV file with freshness check (always fetches latest when
+  /// online and cache has no unsynced edits; falls back to local cache when offline).
+  Future<String> openRemoteFile(WebDavRemoteEntry entry) async {
+    final profile = activeWebdavProfile;
+    if (profile == null) {
+      throw const WebDavException('请先配置群晖 WebDAV 连接');
+    }
+
+    final existingIdx = _tabs.indexWhere(
+      (t) => t.remoteProfileId == profile.id && t.remotePath == entry.relativePath,
+    );
+    if (existingIdx != -1) {
+      _activeIndex = existingIdx;
+      notifyListeners();
+      return '已切换至内网文件「${entry.name}」';
+    }
+
+    final cached =
+        await _remoteCacheStore.read(profile.id, entry.relativePath);
+    String content;
+    String? baseEtag;
+    bool pendingSync = false;
+    bool openedOffline = false;
+
+    try {
+      // Freshness check: fetch latest from NAS when online unless local cache has unsynced edits.
+      if (cached != null && !cached.pendingSync && entry.etag != null && cached.baseEtag == entry.etag) {
+        content = cached.content;
+        baseEtag = cached.baseEtag;
+      } else if (cached != null && cached.pendingSync) {
+        content = cached.content;
+        baseEtag = cached.baseEtag;
+        pendingSync = true;
+      } else {
+        final downloaded =
+            await _webdavClient.downloadFile(profile, entry.relativePath);
+        content = downloaded.content;
+        baseEtag = downloaded.etag ?? entry.etag;
+        await _remoteCacheStore.write(
+          profileId: profile.id,
+          relativePath: entry.relativePath,
+          content: content,
+          baseEtag: baseEtag,
+          pendingSync: false,
+        );
+      }
+      _isRemoteOnline = true;
+    } catch (e) {
+      if (cached != null) {
+        content = cached.content;
+        baseEtag = cached.baseEtag;
+        pendingSync = cached.pendingSync;
+        openedOffline = true;
+        _isRemoteOnline = false;
+      } else {
+        rethrow;
+      }
+    }
+
+    // Detect if the remote file is a SimpleMindMap `.smm` / `.json`.
+    var finalType = entry.type ?? DocumentType.whiteboard;
+    var finalContent = content;
+    var isImportedSmm = false;
+    try {
+      final decoded = jsonDecode(content);
+      const smmAdapter = SimpleMindMapAdapter();
+      if (decoded is Map<String, dynamic> && smmAdapter.canParse(decoded)) {
+        final converted = smmAdapter.importToNative(decoded);
+        finalType = DocumentType.mindmap;
+        finalContent = const JsonEncoder.withIndent('  ').convert(converted.data);
+        isImportedSmm = true;
+      }
+    } catch (_) {
+      // Standard whiteboard or Slate mindmap payload.
+    }
+
+    _sequence += 1;
+    final doc = TabDocument(
+      id: 'tab_$_sequence',
+      title: entry.name,
+      type: finalType,
+      remoteProfileId: isImportedSmm ? null : profile.id,
+      remotePath: isImportedSmm ? null : entry.relativePath,
+      remoteBaseEtag: isImportedSmm ? null : baseEtag,
+      pendingRemoteSync: pendingSync,
+      isDirty: isImportedSmm || pendingSync,
+      initialContent: finalContent,
+    );
+    _tabs.add(doc);
+    _activeIndex = _tabs.length - 1;
+    notifyListeners();
+
+    if (openedOffline) {
+      return '当前离线，已从本地缓存打开「${entry.name}」';
+    }
+    if (pendingSync) {
+      return '已加载「${entry.name}」的本地未同步缓存，保存后可推送至 NAS';
+    }
+    return '已从内网加载「${entry.name}」';
+  }
+
+  /// Creates a new blank document bound to the active WebDAV profile & subfolder.
+  void createRemoteTab(DocumentType type, String baseName) {
+    final profile = activeWebdavProfile;
+    if (profile == null) return;
+
+    final cleanName = baseName.trim().isEmpty
+        ? type.defaultUntitledName
+        : baseName.trim();
+    final fileName = '$cleanName${type.defaultExtension}';
+    final remotePath =
+        _remoteSubPath.isEmpty ? fileName : '$_remoteSubPath/$fileName';
+    _sequence += 1;
+    final doc = TabDocument(
+      id: 'tab_$_sequence',
+      title: cleanName,
+      type: type,
+      remoteProfileId: profile.id,
+      remotePath: remotePath,
+      isDirty: true,
+      pendingRemoteSync: true,
+    );
+    _tabs.add(doc);
+    _activeIndex = _tabs.length - 1;
+    notifyListeners();
+  }
+
+  /// Attempts to upload all tabs that have pending offline local-cache edits.
+  Future<String> syncPendingRemoteTabs() async {
+    int synced = 0;
+    int conflicts = 0;
+    int offline = 0;
+
+    for (final tab in List<TabDocument>.of(_tabs)) {
+      if (!tab.isRemote || !tab.pendingRemoteSync) continue;
+      try {
+        await saveTabById(tab.id);
+        synced += 1;
+      } on WebDavConflictException {
+        conflicts += 1;
+      } catch (_) {
+        offline += 1;
+      }
+    }
+
+    await refreshRemoteFiles();
+    if (conflicts > 0) {
+      return '已同步 $synced 个文件，$conflicts 个文件存在远端冲突，请切换至对应标签页保存处理';
+    }
+    if (offline > 0) {
+      return '内网暂不可达，仍有 $offline 个文件保留在本地缓存';
+    }
+    return synced > 0 ? '已将 $synced 个内网文件同步至 NAS' : '所有内网文件均为最新状态';
+  }
+
+  // ---------------------------------------------------------------------------
+  // Local File Operations & Unified Save (Local Disk + WebDAV Local-First)
+  // ---------------------------------------------------------------------------
+
+  Future<String?> openFromDisk() async {
+    final loaded = await _fileRepository.pickAndReadFile();
+    if (loaded == null) return null;
+    return _openLoadedFile(loaded);
+  }
+
+  Future<String?> openFileAtPath(String path) async {
+    final loaded = await _fileRepository.readFileAtPath(path);
+    return _openLoadedFile(loaded);
+  }
+
+  String _openLoadedFile(LoadedLocalFile loaded) {
+    if (!loaded.isImportedExternal) {
+      final existingIdx = _tabs.indexWhere((t) => t.filePath == loaded.path);
+      if (existingIdx != -1) {
+        _activeIndex = existingIdx;
+        notifyListeners();
+        return '已切换至 ${loaded.title}';
+      }
+    }
+
+    _sequence += 1;
+    final doc = TabDocument(
+      id: 'tab_$_sequence',
+      title: loaded.title,
+      type: loaded.type,
+      filePath: loaded.isImportedExternal ? null : loaded.path,
+      isDirty: loaded.isImportedExternal,
+      initialContent: loaded.content,
+    );
+    _tabs.add(doc);
+    _activeIndex = _tabs.length - 1;
+    _recordRecentFile(loaded.path);
+    notifyListeners();
+
+    if (loaded.isImportedExternal) {
+      if (loaded.conversionWarnings.isNotEmpty) {
+        return '已导入 SimpleMindMap「${loaded.title}」（${loaded.conversionWarnings.first}）';
+      }
+      return '已导入 SimpleMindMap「${loaded.title}」，保存时将存为 Slate 格式';
+    }
+    return '已打开 ${loaded.title}';
+  }
+
+  /// Saves the active tab. For remote WebDAV tabs, writes to local cache first,
+  /// then uploads with ETag conflict checking (may throw [WebDavConflictException]).
+  Future<String?> saveActiveTab({
+    bool saveAs = false,
+    bool forceRemoteOverwrite = false,
+  }) async {
+    final tab = activeTab;
+    if (tab == null) return null;
+    return saveTabById(
+      tab.id,
+      saveAs: saveAs,
+      forceRemoteOverwrite: forceRemoteOverwrite,
+    );
+  }
+
+  Future<String?> saveTabById(
+    String tabId, {
+    bool saveAs = false,
+    bool forceRemoteOverwrite = false,
+  }) async {
+    final idx = _tabs.indexWhere((t) => t.id == tabId);
+    if (idx == -1) return null;
+    final tab = _tabs[idx];
+
+    final serializer = _serializers[tab.id];
+    if (serializer == null) {
+      throw StateError('当前文档视图尚未就绪，无法保存');
+    }
+
+    final rawContent = serializer();
+    final contentToWrite = tab.type == DocumentType.mindmap
+        ? _fileRepository.wrapMindMapPayload(rawContent)
+        : rawContent;
+
+    // Remote WebDAV save path (unless user explicitly invoked Save As to local disk).
+    if (tab.isRemote && !saveAs) {
+      return _saveRemoteTab(
+        tab: tab,
+        contentToWrite: contentToWrite,
+        forceOverwrite: forceRemoteOverwrite,
+      );
+    }
+
+    String? targetPath = saveAs ? null : tab.filePath;
+    targetPath ??= await _fileRepository.pickSavePath(
+      suggestedFileName: tab.suggestedFileName,
+      type: tab.type,
+    );
+    if (targetPath == null || targetPath.isEmpty) return null;
+
+    await _fileRepository.writeAtomic(targetPath, contentToWrite);
+
+    final fileName = targetPath.split(RegExp(r'[\\/]')).last;
+    final updatedTitle = LocalFileRepository.stripKnownExtension(fileName);
+    final currentIdx = _tabs.indexWhere((t) => t.id == tab.id);
+    if (currentIdx != -1) {
+      _tabs[currentIdx] = _tabs[currentIdx].copyWith(
+        title: updatedTitle,
+        filePath: targetPath,
+        isDirty: false,
+      );
+    }
+    _recordRecentFile(targetPath);
+    if (_workspaceFolderPath != null &&
+        targetPath.startsWith(_workspaceFolderPath!)) {
+      unawaited(refreshWorkspaceFiles());
+    }
+    notifyListeners();
+    return '已保存 $updatedTitle';
+  }
+
+  Future<String> _saveRemoteTab({
+    required TabDocument tab,
+    required String contentToWrite,
+    required bool forceOverwrite,
+  }) async {
+    final profileId = tab.remoteProfileId!;
+    final remotePath = tab.remotePath!;
+    WebDavProfile? profile;
+    for (final p in _webdavProfiles) {
+      if (p.id == profileId) {
+        profile = p;
+        break;
+      }
+    }
+
+    // Step 1: Always atomically persist to local cache first (Local-First safety).
+    await _remoteCacheStore.write(
+      profileId: profileId,
+      relativePath: remotePath,
+      content: contentToWrite,
+      baseEtag: tab.remoteBaseEtag,
+      pendingSync: true,
+    );
+
+    if (profile == null) {
+      _updateTab(tab.id, (t) => t.copyWith(isDirty: false, pendingRemoteSync: true));
+      return '已保存至本地缓存（未找到对应内网配置）';
+    }
+
+    // Step 2: Conditional WebDAV PUT with ETag conflict detection.
+    try {
+      final newEtag = await _webdavClient.uploadFile(
+        profile,
+        remotePath,
+        contentToWrite,
+        expectedEtag: tab.remoteBaseEtag,
+        forceOverwrite: forceOverwrite,
+      );
+      await _remoteCacheStore.write(
+        profileId: profileId,
+        relativePath: remotePath,
+        content: contentToWrite,
+        baseEtag: newEtag ?? tab.remoteBaseEtag,
+        pendingSync: false,
+      );
+      _isRemoteOnline = true;
+      _updateTab(
+        tab.id,
+        (t) => t.copyWith(
+          remoteBaseEtag: newEtag ?? t.remoteBaseEtag,
+          pendingRemoteSync: false,
+          isDirty: false,
+        ),
+      );
+      unawaited(refreshRemoteFiles());
+      return '已保存并同步至内网 NAS：${tab.title}';
+    } on WebDavConflictException {
+      _updateTab(
+        tab.id,
+        (t) => t.copyWith(pendingRemoteSync: true, isDirty: true),
+      );
+      rethrow;
+    } on WebDavException catch (e) {
+      if (e.statusCode == 401 || e.statusCode == 403) {
+        _updateTab(
+          tab.id,
+          (t) => t.copyWith(pendingRemoteSync: true, isDirty: true),
+        );
+        rethrow;
+      }
+      // Other server/transient errors: safely cached locally for later sync.
+      _isRemoteOnline = false;
+      _updateTab(
+        tab.id,
+        (t) => t.copyWith(pendingRemoteSync: true, isDirty: false),
+      );
+      return '远端保存失败（${e.statusCode ?? '网络异常'}），已保存至本地缓存（待同步）';
+    } catch (_) {
+      // Offline fallback: safely cached locally for later sync.
+      _isRemoteOnline = false;
+      _updateTab(
+        tab.id,
+        (t) => t.copyWith(pendingRemoteSync: true, isDirty: false),
+      );
+      return '内网暂不可达，已安全保存至本地缓存（待同步）';
+    }
+  }
+
+  /// Saves a conflicting remote tab as a new copy on the same WebDAV server.
+  Future<String?> saveRemoteTabAsCopy(String tabId) async {
+    final idx = _tabs.indexWhere((t) => t.id == tabId);
+    if (idx == -1) return null;
+    final tab = _tabs[idx];
+    if (!tab.isRemote) return null;
+
+    final stamp = DateTime.now();
+    final suffix =
+        '${stamp.month.toString().padLeft(2, '0')}${stamp.day.toString().padLeft(2, '0')}_${stamp.hour.toString().padLeft(2, '0')}${stamp.minute.toString().padLeft(2, '0')}';
+    final copyTitle = '${tab.title}_副本_$suffix';
+    final copyRemotePath = '$copyTitle${tab.type.defaultExtension}';
+
+    _updateTab(
+      tab.id,
+      (t) => t.copyWith(
+        title: copyTitle,
+        remotePath: copyRemotePath,
+        remoteBaseEtag: '',
+      ),
+    );
+    return saveTabById(tab.id, forceRemoteOverwrite: true);
+  }
+
+  void _updateTab(String tabId, TabDocument Function(TabDocument) updater) {
+    final idx = _tabs.indexWhere((t) => t.id == tabId);
+    if (idx == -1) return;
+    _tabs[idx] = updater(_tabs[idx]);
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Exports & Library
+  // ---------------------------------------------------------------------------
+
+  Future<String?> exportActiveAsPng({double pixelRatio = 2.0}) async {
+    final tab = activeTab;
+    if (tab == null) return null;
+    final handler = _exportHandlers[tab.id]?.exportPng;
+    if (handler == null) return null;
+
+    final path = await _fileRepository.pickExportPath(
+      dialogTitle: '导出为 PNG 图片',
+      suggestedFileName: '${tab.title}.png',
+      extension: 'png',
+    );
+    if (path == null) return null;
+
+    final bytes = await handler(pixelRatio: pixelRatio);
+    if (bytes == null || bytes.isEmpty) {
+      throw StateError('无法生成 PNG 图片数据');
+    }
+    await _fileRepository.writeBytesAtomic(path, bytes);
+    return '已导出 PNG：${path.split(RegExp(r'[\\/]')).last}';
+  }
+
+  Future<String?> exportActiveAsSvg() async {
+    final tab = activeTab;
+    if (tab == null || tab.type != DocumentType.whiteboard) return null;
+    final handler = _exportHandlers[tab.id]?.exportSvg;
+    if (handler == null) return null;
+
+    final path = await _fileRepository.pickExportPath(
+      dialogTitle: '导出为 SVG 矢量图',
+      suggestedFileName: '${tab.title}.svg',
+      extension: 'svg',
+    );
+    if (path == null) return null;
+
+    final svg = handler();
+    if (svg == null || svg.isEmpty) {
+      throw StateError('无法生成 SVG 矢量数据');
+    }
+    await _fileRepository.writeAtomic(path, svg);
+    return '已导出 SVG：${path.split(RegExp(r'[\\/]')).last}';
+  }
+
+  Future<String?> exportActiveAsSimpleMindMap() async {
+    final tab = activeTab;
+    if (tab == null || tab.type != DocumentType.mindmap) return null;
+    final serializer = _serializers[tab.id];
+    if (serializer == null) {
+      throw StateError('当前文档视图尚未就绪，无法保存');
+    }
+
+    final path = await _fileRepository.pickExportPath(
+      dialogTitle: '导出为 SimpleMindMap (.smm)',
+      suggestedFileName: '${tab.title}.smm',
+      extension: 'smm',
+    );
+    if (path == null) return null;
+
+    final converted =
+        _fileRepository.convertNativeToSimpleMindMap(serializer());
+    await _fileRepository.writeAtomic(path, converted.data);
+    final fileName = path.split(RegExp(r'[\\/]')).last;
+    if (converted.report.hasWarnings) {
+      return '已导出 $fileName（${converted.report.warnings.first}）';
+    }
+    return '已导出 SimpleMindMap：$fileName';
+  }
+
+  Future<String?> importWhiteboardLibrary() async {
+    final tab = activeTab;
+    if (tab == null || tab.type != DocumentType.whiteboard) return null;
+    final importer = _viewActions[tab.id]?.importLibrary;
+    if (importer == null) return null;
+
+    final picked = await _fileRepository.pickAndReadLibraryFile();
+    if (picked == null) return null;
+
+    importer(picked.content, picked.fileName);
+    return '已导入素材库：${picked.fileName}';
+  }
+
+  Future<String?> exportWhiteboardLibrary() async {
+    final tab = activeTab;
+    if (tab == null || tab.type != DocumentType.whiteboard) return null;
+    final exporter = _viewActions[tab.id]?.exportLibrary;
+    if (exporter == null) return null;
+
+    final path = await _fileRepository.pickExportPath(
+      dialogTitle: '导出白板素材库 (.excalidrawlib)',
+      suggestedFileName: '${tab.title}.excalidrawlib',
+      extension: 'excalidrawlib',
+    );
+    if (path == null) return null;
+
+    final libContent = exporter();
+    await _fileRepository.writeAtomic(path, libContent);
+    return '已导出素材库：${path.split(RegExp(r'[\\/]')).last}';
+  }
+
+  Future<void> bindWorkspaceFolder() async {
+    final folder = await _fileRepository.pickWorkspaceFolder();
+    if (folder == null || folder.isEmpty) return;
+    _workspaceFolderPath = folder;
+    _localSubPath = '';
+    _isSidebarOpen = true;
+    await refreshWorkspaceFiles();
+    unawaited(_persistState());
+  }
+
+  Future<void> enterLocalFolder(String folderPath) async {
+    final root = _workspaceFolderPath;
+    if (root == null || root.isEmpty) return;
+    final normalizedRoot = root.replaceAll('\\', '/').replaceFirst(RegExp(r'/$'), '');
+    final normalizedTarget = folderPath.replaceAll('\\', '/').replaceFirst(RegExp(r'/$'), '');
+    if (normalizedTarget.startsWith('$normalizedRoot/')) {
+      _localSubPath = normalizedTarget.substring(normalizedRoot.length + 1);
+    }
+    await refreshWorkspaceFiles();
+  }
+
+  Future<void> navigateLocalUp() async {
+    if (_localSubPath.isEmpty) return;
+    final parts = _localSubPath.split('/')..removeWhere((s) => s.isEmpty);
+    if (parts.isNotEmpty) parts.removeLast();
+    _localSubPath = parts.join('/');
+    await refreshWorkspaceFiles();
+  }
+
+  Future<String> createLocalFolder(String folderName) async {
+    final parent = _currentLocalDirPath;
+    if (parent == null || parent.isEmpty) {
+      throw StateError('请先选择本地文件夹');
+    }
+    final clean = folderName.trim();
+    await _fileRepository.createDirectory(parent, clean);
+    await refreshWorkspaceFiles();
+    return '已创建文件夹「$clean」';
+  }
+
+  /// Deletes a local file from disk, removes it from recent files, closes any
+  /// open tab referencing it, and refreshes the workspace file list.
+  Future<String> deleteLocalFile(String path) async {
+    await _fileRepository.deleteFile(path);
+
+    final fileName = path.split(RegExp(r'[\\/]')).last;
+    final displayName = LocalFileRepository.stripKnownExtension(fileName);
+
+    if (_recentFilePaths.contains(path)) {
+      _recentFilePaths =
+          _recentFilePaths.where((p) => p != path).toList(growable: false);
+      unawaited(_persistState());
+    }
+
+    final openIdx = _tabs.indexWhere((t) => t.filePath == path);
+    if (openIdx != -1) {
+      closeTab(openIdx);
+    }
+    await refreshWorkspaceFiles();
+    return '已删除文件「$displayName」';
+  }
+
+  Future<void> refreshWorkspaceFiles() async {
+    final folder = _currentLocalDirPath;
+    if (folder == null || folder.isEmpty) {
+      _workspaceFiles = const <WorkspaceFileEntry>[];
+      notifyListeners();
+      return;
+    }
+    _workspaceFiles = await _fileRepository.listWorkspaceFiles(folder);
+    notifyListeners();
+  }
+
+  void clearRecentFiles() {
+    _recentFilePaths = const <String>[];
+    notifyListeners();
+    unawaited(_persistState());
+  }
+
+  Future<void> _runAutoSave() async {
+    if (!_autoSaveEnabled) return;
+    for (final tab in List<TabDocument>.of(_tabs)) {
+      if (!tab.isDirty) continue;
+      if (!tab.isRemote && (tab.filePath == null || tab.filePath!.isEmpty)) {
+        continue;
+      }
+      try {
+        await saveTabById(tab.id);
+      } catch (_) {
+        // Silently defer conflicts / offline errors to manual save or sync.
+      }
+    }
+  }
+
+  void _recordRecentFile(String path) {
+    final next = <String>[
+      path,
+      ..._recentFilePaths.where((p) => p != path),
+    ];
+    _recentFilePaths = next.take(15).toList(growable: false);
+    unawaited(_persistState());
+  }
+
+  Future<void> _loadPersistedState() async {
+    final persisted = await _recentFilesStore.load();
+    if (_disposed) return;
+    _workspaceFolderPath = persisted.workspaceFolderPath;
+    _recentFilePaths = persisted.recentFilePaths;
+    _autoSaveEnabled = persisted.autoSaveEnabled;
+    _sidebarOpenByDefault = persisted.sidebarOpenByDefault;
+    _isSidebarOpen = persisted.sidebarOpenByDefault;
+    _storageSourceMode = persisted.storageSourceMode == 'webdav'
+        ? StorageSourceMode.webdav
+        : StorageSourceMode.local;
+    if (_workspaceFolderPath != null && _workspaceFolderPath!.isNotEmpty) {
+      final files =
+          await _fileRepository.listWorkspaceFiles(_workspaceFolderPath!);
+      if (_disposed) return;
+      _workspaceFiles = files;
+    }
+
+    final webdavState = await _webdavProfileStore.load();
+    if (_disposed) return;
+    _webdavProfiles = webdavState.profiles;
+    _activeWebdavProfileId = webdavState.activeProfileId ??
+        (_webdavProfiles.isNotEmpty ? _webdavProfiles.first.id : null);
+    final hasVault = await _credentialVault.hasVault();
+    if (_disposed) return;
+    _hasCredentialVault = hasVault;
+
+    var autoUnlocked = false;
+    if (hasVault) {
+      final vaultId = await _credentialVault.readVaultId();
+      if (_disposed) return;
+      if (vaultId != null) {
+        final savedPassphrase = await _trustedDeviceStore.loadPassphrase(vaultId);
+        if (_disposed) return;
+        if (savedPassphrase != null && savedPassphrase.isNotEmpty) {
+          try {
+            final secrets =
+                await _credentialVault.unlock(passphrase: savedPassphrase);
+            if (_disposed) return;
+            _sessionVaultPassphrase = savedPassphrase;
+            _isCurrentDeviceTrusted = true;
+            _applyUnlockedSecrets(secrets);
+            autoUnlocked = true;
+          } on VaultUnlockException {
+            // Passphrase was likely rotated on another device; clear stale trust.
+            await _trustedDeviceStore.revokeTrust(vaultId);
+            if (_disposed) return;
+            _isCurrentDeviceTrusted = false;
+          }
+        }
+      }
+    }
+
+    notifyListeners();
+    if (autoUnlocked &&
+        _storageSourceMode == StorageSourceMode.webdav &&
+        activeWebdavProfile != null) {
+      unawaited(refreshRemoteFiles());
+    }
+  }
+
+  /// Creates `<app_dir>/slate_data/` to enable Portable Mode and persists state there.
+  Future<String> initializePortableMode() async {
+    final dir = await SlateDataPaths.instance.initializePortableDirectory();
+    await _persistState();
+    await _webdavProfileStore.save(
+      profiles: _webdavProfiles,
+      activeProfileId: _activeWebdavProfileId,
+    );
+    notifyListeners();
+    return '已启用便携模式：${dir.path}';
+  }
+
+  /// Confirms Standard Mode on first launch by persisting initial state to `~/.slate/`.
+  Future<void> confirmStandardMode() async {
+    await _persistState();
+    notifyListeners();
+  }
+
+  Future<void> _persistState() {
+    return _recentFilesStore.save(
+      WorkspacePersistenceState(
+        workspaceFolderPath: _workspaceFolderPath,
+        recentFilePaths: _recentFilePaths,
+        autoSaveEnabled: _autoSaveEnabled,
+        sidebarOpenByDefault: _sidebarOpenByDefault,
+        storageSourceMode: _storageSourceMode == StorageSourceMode.webdav
+            ? 'webdav'
+            : 'local',
+      ),
+    );
+  }
+
+  TabDocument _createUntitledDocument(DocumentType type) {
+    _sequence += 1;
+    return TabDocument(
+      id: 'tab_$_sequence',
+      title: '${type.defaultUntitledName} $_sequence',
+      type: type,
+    );
+  }
+}
