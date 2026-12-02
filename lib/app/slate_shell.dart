@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' show AppExitResponse;
 
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -9,11 +11,14 @@ import '../core/models/tab_document.dart';
 import '../core/theme/slate_motion.dart';
 import '../core/widgets/slate_text_prompt_dialog.dart';
 import '../core/widgets/slate_toast.dart';
+import '../core/widgets/window_chrome.dart';
 import '../core/theme/slate_tokens.dart';
 import '../core/utils/platform_utils.dart';
+import '../core/utils/window_service.dart';
 import '../data/remote/webdav_client.dart';
 import '../features/mindmap/mindmap_view.dart';
 import '../features/whiteboard/whiteboard_view.dart';
+import '../features/workspace/widgets/slate_export_dialog.dart';
 import '../features/workspace/widgets/slate_settings_dialog.dart';
 import '../features/workspace/widgets/slate_sidebar.dart';
 import '../features/workspace/widgets/slate_top_bar.dart';
@@ -45,6 +50,9 @@ class _SlateShellState extends State<SlateShell> {
   bool _didCheckFirstRun = false;
   bool _isSaving = false;
   bool _isHandlingExitRequest = false;
+  bool _isResizingSidebar = false;
+  double _sidebarDragStartX = 0;
+  double _sidebarDragStartWidth = WorkspaceController.defaultSidebarWidth;
   late final AppLifecycleListener _lifecycleListener;
 
   WorkspaceController get workspace => widget.workspace;
@@ -52,6 +60,7 @@ class _SlateShellState extends State<SlateShell> {
   @override
   void initState() {
     super.initState();
+    WindowService.instance.ensureInitialized();
     workspace.addListener(_onWorkspaceChanged);
     _lifecycleListener = AppLifecycleListener(
       onExitRequested: _handleExitRequested,
@@ -70,6 +79,10 @@ class _SlateShellState extends State<SlateShell> {
   }
 
   void _onWorkspaceChanged() {
+    if (_isResizingSidebar &&
+        (!workspace.isSidebarOpen || workspace.isPresentationMode)) {
+      setState(() => _isResizingSidebar = false);
+    }
     if (workspace.isPresentationMode) {
       _wakePresentationControls();
     } else {
@@ -78,6 +91,12 @@ class _SlateShellState extends State<SlateShell> {
         setState(() => _presentationControlsDimmed = false);
       }
     }
+  }
+
+  void _finishSidebarResize() {
+    if (!_isResizingSidebar) return;
+    setState(() => _isResizingSidebar = false);
+    workspace.setSidebarWidth(workspace.sidebarWidth, persist: true);
   }
 
   Future<void> _maybeShowFirstRunModeDialog() async {
@@ -308,19 +327,51 @@ class _SlateShellState extends State<SlateShell> {
     }
   }
 
+  Future<void> _handleExportDocument(
+    BuildContext context, {
+    SlateExportFormat initialFormat = SlateExportFormat.png,
+  }) async {
+    final tab = workspace.activeTab;
+    if (tab == null) return;
+
+    final request = await SlateExportDialog.show(
+      context,
+      documentType: tab.type,
+      documentTitle: tab.title,
+      initialFormat: initialFormat,
+    );
+    if (request == null || !context.mounted) return;
+
+    try {
+      final String? msg = switch (request.format) {
+        SlateExportFormat.png => await workspace.exportActiveAsPng(
+            pixelRatio: request.quality.pixelRatio,
+          ),
+        SlateExportFormat.svg => await workspace.exportActiveAsSvg(),
+        SlateExportFormat.simpleMindMap =>
+          await workspace.exportActiveAsSimpleMindMap(),
+      };
+      if (msg != null && context.mounted) {
+        _showFeedback(context, msg);
+      }
+    } catch (e) {
+      if (context.mounted) {
+        _showFeedback(context, '导出失败：$e', isError: true);
+      }
+    }
+  }
+
   Future<void> _handleExportAction(
     BuildContext context,
     SlateExportAction action,
   ) async {
+    if (action == SlateExportAction.exportDocument) {
+      await _handleExportDocument(context);
+      return;
+    }
     try {
       final String? msg = switch (action) {
-        SlateExportAction.png2x =>
-          await workspace.exportActiveAsPng(pixelRatio: 2.0),
-        SlateExportAction.png3x =>
-          await workspace.exportActiveAsPng(pixelRatio: 3.0),
-        SlateExportAction.svg => await workspace.exportActiveAsSvg(),
-        SlateExportAction.simpleMindMap =>
-          await workspace.exportActiveAsSimpleMindMap(),
+        SlateExportAction.exportDocument => null,
         SlateExportAction.importLibrary =>
           await workspace.importWhiteboardLibrary(),
         SlateExportAction.exportLibrary =>
@@ -542,139 +593,222 @@ class _SlateShellState extends State<SlateShell> {
 
   @override
   Widget build(BuildContext context) {
+    final windowService = WindowService.instance;
     return ListenableBuilder(
-      listenable: workspace,
+      listenable: Listenable.merge(<Listenable>[workspace, windowService]),
       builder: (context, _) {
         final tokens = context.slateTokens;
         final colorScheme = Theme.of(context).colorScheme;
         final isDark = Theme.of(context).brightness == Brightness.dark;
         final isPresentation = workspace.isPresentationMode;
         final showSidebar = workspace.isSidebarOpen && !isPresentation;
+        final hasMacTrafficLights =
+            PlatformUtils.isMacOS && !windowService.isFullScreen;
+        final showWindowsCaptions = PlatformUtils.isWindows;
 
         return CallbackShortcuts(
           bindings: _buildShortcuts(context),
           child: Focus(
             autofocus: true,
             child: Scaffold(
-              body: Row(
-                children: <Widget>[
-                  // Full-height left sidebar sliding strictly left-to-right
-                  AnimatedContainer(
-                    width: showSidebar ? 248 : 0,
-                    duration: SlateMotion.resolveDuration(
-                      context,
-                      duration: SlateMotion.panelDuration,
+              body: LayoutBuilder(
+                builder: (context, constraints) {
+                  final maxSidebarWidth = math.min(
+                    WorkspaceController.maxSidebarWidth,
+                    math.max(
+                      WorkspaceController.minSidebarWidth,
+                      constraints.maxWidth - 360.0,
                     ),
-                    curve: SlateMotion.spatialDefaultCurve,
-                    child: ClipRect(
-                      child: OverflowBox(
-                        minWidth: 248,
-                        maxWidth: 248,
-                        alignment: Alignment.centerRight,
-                        child: SlateSidebar(
-                          workspace: workspace,
-                          onOpenFilePath: (path) =>
-                              _handleOpenFilePath(context, path),
-                          onOpenRemoteEntry: (entry) =>
-                              _handleOpenRemoteEntry(context, entry),
-                          onSyncPendingRemote: () =>
-                              _handleSyncPendingRemote(context),
-                          onOpenSettings: () => SlateSettingsDialog.show(
-                            context,
-                            workspace: workspace,
-                            initialSection: SettingsSection.storage,
+                  );
+                  final effectiveSidebarWidth = workspace.sidebarWidth
+                      .clamp(
+                        WorkspaceController.minSidebarWidth,
+                        maxSidebarWidth,
+                      )
+                      .toDouble();
+
+                  final toggleLeft =
+                      hasMacTrafficLights ? kMacOSTrafficLightInset : 12.0;
+                  final topBarLeadingInset =
+                      showSidebar ? 12.0 : toggleLeft + 34.0 + 10.0;
+
+                  return Stack(
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                      // Full-height left sidebar sliding strictly left-to-right
+                      AnimatedContainer(
+                        width: showSidebar ? effectiveSidebarWidth : 0,
+                        duration: _isResizingSidebar
+                            ? Duration.zero
+                            : SlateMotion.resolveDuration(
+                                context,
+                                duration: SlateMotion.panelDuration,
+                              ),
+                        curve: SlateMotion.spatialDefaultCurve,
+                        child: ClipRect(
+                          child: OverflowBox(
+                            minWidth: effectiveSidebarWidth,
+                            maxWidth: effectiveSidebarWidth,
+                            alignment: Alignment.centerRight,
+                            child: Stack(
+                              children: <Widget>[
+                                Positioned.fill(
+                                  child: SlateSidebar(
+                                    workspace: workspace,
+                                    showTrafficLightHeader: hasMacTrafficLights,
+                                    onOpenFilePath: (path) =>
+                                        _handleOpenFilePath(context, path),
+                                    onOpenRemoteEntry: (entry) =>
+                                        _handleOpenRemoteEntry(context, entry),
+                                    onSyncPendingRemote: () =>
+                                        _handleSyncPendingRemote(context),
+                                    onOpenSettings: () =>
+                                        SlateSettingsDialog.show(
+                                      context,
+                                      workspace: workspace,
+                                      initialSection: SettingsSection.storage,
+                                    ),
+                                  ),
+                                ),
+                                Positioned(
+                                  top: 0,
+                                  right: 0,
+                                  bottom: 0,
+                                  width: 6,
+                                  child: _SidebarResizeHandle(
+                                    key: const ValueKey<String>(
+                                      'sidebar_resize_handle',
+                                    ),
+                                    isDragging: _isResizingSidebar,
+                                    onDragStart: (details) {
+                                      setState(() {
+                                        _isResizingSidebar = true;
+                                        _sidebarDragStartX =
+                                            details.globalPosition.dx;
+                                        _sidebarDragStartWidth =
+                                            effectiveSidebarWidth;
+                                      });
+                                    },
+                                    onDragUpdate: (details) {
+                                      final delta = details.globalPosition.dx -
+                                          _sidebarDragStartX;
+                                      final nextWidth =
+                                          (_sidebarDragStartWidth + delta)
+                                              .clamp(
+                                                WorkspaceController
+                                                    .minSidebarWidth,
+                                                maxSidebarWidth,
+                                              )
+                                              .toDouble();
+                                      workspace.setSidebarWidth(nextWidth);
+                                    },
+                                    onDragEnd: (_) => _finishSidebarResize(),
+                                    onDragCancel: _finishSidebarResize,
+                                    onDoubleTap: workspace.resetSidebarWidth,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  ),
 
-                  // Right main column: TopBar + Canvas (shifts right when sidebar opens)
+                  // Right main column: full-height Canvas with floating TopBar overlay
                   Expanded(
-                    child: Column(
-                      children: <Widget>[
-                        AnimatedContainer(
-                          height: isPresentation ? 0 : 52,
-                          duration: SlateMotion.resolveDuration(
-                            context,
-                            duration: SlateMotion.panelDuration,
+                    child: ClipRect(
+                      child: Stack(
+                        children: <Widget>[
+                          Positioned.fill(
+                            child: IndexedStack(
+                              index: workspace.activeIndex,
+                              children: workspace.tabs.map((tab) {
+                                return switch (tab.type) {
+                                  DocumentType.whiteboard => WhiteboardView(
+                                      key: ValueKey<String>(tab.id),
+                                      document: tab,
+                                      workspace: workspace,
+                                      onOpen: () => _handleOpen(context),
+                                      onSave: () => _handleSave(context),
+                                      onSaveAs: () => _handleSave(
+                                        context,
+                                        saveAs: true,
+                                      ),
+                                      onExportPng: () => _handleExportDocument(
+                                        context,
+                                        initialFormat: SlateExportFormat.png,
+                                      ),
+                                      onExportSvg: () => _handleExportDocument(
+                                        context,
+                                        initialFormat: SlateExportFormat.svg,
+                                      ),
+                                      onImportLibrary: () =>
+                                          _handleExportAction(
+                                        context,
+                                        SlateExportAction.importLibrary,
+                                      ),
+                                      onExportLibrary: () =>
+                                          _handleExportAction(
+                                        context,
+                                        SlateExportAction.exportLibrary,
+                                      ),
+                                    ),
+                                  DocumentType.mindmap => MindMapView(
+                                      key: ValueKey<String>(tab.id),
+                                      document: tab,
+                                      workspace: workspace,
+                                    ),
+                                };
+                              }).toList(growable: false),
+                            ),
                           ),
-                          curve: SlateMotion.spatialDefaultCurve,
-                          child: ClipRect(
-                            child: OverflowBox(
-                              minHeight: 52,
-                              maxHeight: 52,
-                              alignment: Alignment.bottomCenter,
-                              child: SlateTopBar(
-                                workspace: workspace,
-                                onOpen: () => _handleOpen(context),
-                                onSave: () => _handleSave(context),
-                                onSaveAs: () =>
-                                    _handleSave(context, saveAs: true),
-                                onRequestCloseTab: (index) =>
-                                    _handleRequestCloseTab(context, index),
-                                onExportAction: (action) =>
-                                    _handleExportAction(context, action),
-                                onShowShortcutsHelp: () =>
-                                    ShortcutsHelpDialog.show(context),
-                                onOpenSettings: () => SlateSettingsDialog.show(
-                                  context,
+
+                          // Floating top bar (tabs + Save/More + window chrome)
+                          Positioned(
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            child: AnimatedSlide(
+                              offset: isPresentation
+                                  ? const Offset(0, -1)
+                                  : Offset.zero,
+                              duration: SlateMotion.resolveDuration(
+                                context,
+                                duration: SlateMotion.panelDuration,
+                              ),
+                              curve: SlateMotion.spatialDefaultCurve,
+                              child: IgnorePointer(
+                                ignoring: isPresentation,
+                                child: SlateTopBar(
                                   workspace: workspace,
+                                  leadingInset: topBarLeadingInset,
+                                  showWindowsCaptionButtons:
+                                      showWindowsCaptions,
+                                  isWindowMaximized: windowService.isMaximized,
+                                  onOpen: () => _handleOpen(context),
+                                  onSave: () => _handleSave(context),
+                                  onSaveAs: () =>
+                                      _handleSave(context, saveAs: true),
+                                  onRequestCloseTab: (index) =>
+                                      _handleRequestCloseTab(context, index),
+                                  onExportAction: (action) =>
+                                      _handleExportAction(context, action),
+                                  onShowShortcutsHelp: () =>
+                                      ShortcutsHelpDialog.show(context),
+                                  onOpenSettings: () =>
+                                      SlateSettingsDialog.show(
+                                    context,
+                                    workspace: workspace,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                        Expanded(
-                          child: ClipRect(
-                            child: Stack(
-                              children: <Widget>[
-                              IndexedStack(
-                                index: workspace.activeIndex,
-                                children: workspace.tabs.map((tab) {
-                                  return switch (tab.type) {
-                                    DocumentType.whiteboard => WhiteboardView(
-                                        key: ValueKey<String>(tab.id),
-                                        document: tab,
-                                        workspace: workspace,
-                                        onOpen: () => _handleOpen(context),
-                                        onSave: () => _handleSave(context),
-                                        onSaveAs: () => _handleSave(
-                                          context,
-                                          saveAs: true,
-                                        ),
-                                        onExportPng: () => _handleExportAction(
-                                          context,
-                                          SlateExportAction.png2x,
-                                        ),
-                                        onExportSvg: () => _handleExportAction(
-                                          context,
-                                          SlateExportAction.svg,
-                                        ),
-                                        onImportLibrary: () =>
-                                            _handleExportAction(
-                                          context,
-                                          SlateExportAction.importLibrary,
-                                        ),
-                                        onExportLibrary: () =>
-                                            _handleExportAction(
-                                          context,
-                                          SlateExportAction.exportLibrary,
-                                        ),
-                                      ),
-                                    DocumentType.mindmap => MindMapView(
-                                        key: ValueKey<String>(tab.id),
-                                        document: tab,
-                                        workspace: workspace,
-                                      ),
-                                  };
-                                }).toList(growable: false),
-                              ),
 
-                              // Auto-fading M3E classroom presentation control pill
-                              Positioned(
-                                top: 14,
-                                right: 16,
+                          // Auto-fading M3E classroom presentation control pill
+                          Positioned(
+                            top: 14,
+                            right: 16,
                                 child: AnimatedSwitcher(
                                   duration: SlateMotion.resolveDuration(
                                     context,
@@ -811,15 +945,195 @@ class _SlateShellState extends State<SlateShell> {
                           ),
                         ),
                       ),
-                      ],
-                    ),
+                    ],
                   ),
-                ],
+                      // Fixed-position sidebar toggle button: stays anchored at the exact
+                      // same coordinates whether the sidebar is expanded, collapsed, or resized.
+                      Positioned(
+                        left: toggleLeft,
+                        top: (kSlateTopBarHeight - 34.0) / 2,
+                        child: AnimatedSlide(
+                          offset: isPresentation
+                              ? const Offset(0, -1.6)
+                              : Offset.zero,
+                          duration: SlateMotion.resolveDuration(
+                            context,
+                            duration: SlateMotion.panelDuration,
+                          ),
+                          curve: SlateMotion.spatialDefaultCurve,
+                          child: IgnorePointer(
+                            ignoring: isPresentation,
+                            child: _SidebarToggleButton(
+                              key: const ValueKey<String>(
+                                'sidebar_toggle_button',
+                              ),
+                              isOpen: showSidebar,
+                              onPressed: workspace.toggleSidebar,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
           ),
         );
       },
+    );
+  }
+}
+
+class _SidebarToggleButton extends StatefulWidget {
+  const _SidebarToggleButton({
+    super.key,
+    required this.isOpen,
+    required this.onPressed,
+  });
+
+  final bool isOpen;
+  final VoidCallback onPressed;
+
+  @override
+  State<_SidebarToggleButton> createState() => _SidebarToggleButtonState();
+}
+
+class _SidebarToggleButtonState extends State<_SidebarToggleButton> {
+  bool _isHovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final tokens = context.slateTokens;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final floating = !widget.isOpen;
+    final radius = floating
+        ? (_isHovered ? tokens.selectedMorphRadius : tokens.pillRadius)
+        : 10.0;
+
+    return Tooltip(
+      message: widget.isOpen
+          ? '收起侧边栏 (${PlatformUtils.shortcutHint(r'\')})'
+          : '展开侧边栏 (${PlatformUtils.shortcutHint(r'\')})',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _isHovered = true),
+        onExit: (_) => setState(() => _isHovered = false),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: widget.onPressed,
+            borderRadius: BorderRadius.circular(radius),
+            child: AnimatedContainer(
+              duration: SlateMotion.resolveDuration(
+                context,
+                duration: SlateMotion.fastDuration,
+              ),
+              curve: SlateMotion.effectsCurve,
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: floating
+                    ? (_isHovered
+                        ? colorScheme.surfaceContainerHigh
+                        : colorScheme.surfaceContainer)
+                    : (_isHovered
+                        ? colorScheme.surfaceContainerHigh
+                        : Colors.transparent),
+                borderRadius: BorderRadius.circular(radius),
+                boxShadow: floating
+                    ? <BoxShadow>[
+                        BoxShadow(
+                          color: colorScheme.shadow.withValues(
+                            alpha: isDark ? 0.28 : 0.08,
+                          ),
+                          blurRadius: 8,
+                          offset: const Offset(0, 2),
+                        ),
+                      ]
+                    : const <BoxShadow>[],
+              ),
+              alignment: Alignment.center,
+              child: Transform.flip(
+                flipX: true,
+                child: Icon(
+                  widget.isOpen
+                      ? Icons.view_sidebar_rounded
+                      : Icons.view_sidebar_outlined,
+                  size: 18,
+                  color: _isHovered
+                      ? colorScheme.primary
+                      : colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SidebarResizeHandle extends StatefulWidget {
+  const _SidebarResizeHandle({
+    super.key,
+    required this.isDragging,
+    required this.onDragStart,
+    required this.onDragUpdate,
+    required this.onDragEnd,
+    required this.onDragCancel,
+    required this.onDoubleTap,
+  });
+
+  final bool isDragging;
+  final GestureDragStartCallback onDragStart;
+  final GestureDragUpdateCallback onDragUpdate;
+  final GestureDragEndCallback onDragEnd;
+  final VoidCallback onDragCancel;
+  final VoidCallback onDoubleTap;
+
+  @override
+  State<_SidebarResizeHandle> createState() => _SidebarResizeHandleState();
+}
+
+class _SidebarResizeHandleState extends State<_SidebarResizeHandle> {
+  bool _isHovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final active = widget.isDragging || _isHovered;
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      onEnter: (_) => setState(() => _isHovered = true),
+      onExit: (_) => setState(() => _isHovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        dragStartBehavior: DragStartBehavior.down,
+        onHorizontalDragStart: widget.onDragStart,
+        onHorizontalDragUpdate: widget.onDragUpdate,
+        onHorizontalDragEnd: widget.onDragEnd,
+        onHorizontalDragCancel: widget.onDragCancel,
+        onDoubleTap: widget.onDoubleTap,
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: AnimatedContainer(
+            duration: SlateMotion.resolveDuration(
+              context,
+              duration: SlateMotion.fastDuration,
+            ),
+            curve: SlateMotion.effectsCurve,
+            width: widget.isDragging ? 2.5 : (active ? 2.0 : 1.0),
+            color: widget.isDragging
+                ? colorScheme.primary
+                : (_isHovered
+                    ? colorScheme.primary.withValues(alpha: 0.55)
+                    : Colors.transparent),
+          ),
+        ),
+      ),
     );
   }
 }
