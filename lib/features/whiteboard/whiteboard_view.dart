@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:markdraw/markdraw.dart' hide TextAlign;
 import 'package:material_ui/material_ui.dart' hide Element, SelectionOverlay;
@@ -5,10 +9,26 @@ import 'package:material_ui/material_ui.dart' hide Element, SelectionOverlay;
 import '../../core/models/tab_document.dart';
 import '../../core/theme/slate_motion.dart';
 import '../../core/theme/slate_tokens.dart';
+import '../../core/utils/platform_utils.dart';
 import '../../core/widgets/canvas_floating_bar.dart';
+import '../../core/widgets/window_chrome.dart';
 import '../workspace/workspace_controller.dart';
+import 'slate_markdraw_controller.dart';
 import 'widgets/whiteboard_floating_toolbar.dart';
 import 'widgets/whiteboard_property_panel.dart';
+
+enum _WhiteboardContextAction {
+  duplicate,
+  group,
+  ungroup,
+  bringToFront,
+  bringForward,
+  sendBackward,
+  sendToBack,
+  toggleLock,
+  editLink,
+  delete,
+}
 
 /// Whiteboard editor pane powered by `markdraw` with `.excalidraw` serialization,
 /// PNG / SVG export, `.excalidrawlib` library management, Spacebar hold-to-pan,
@@ -42,7 +62,8 @@ class WhiteboardView extends StatefulWidget {
 }
 
 class _WhiteboardViewState extends State<WhiteboardView> {
-  late final MarkdrawController _controller;
+  late final SlateMarkdrawController _controller;
+  late final String Function() _serializer;
   final ValueNotifier<bool> _isSpacePanning = ValueNotifier<bool>(false);
   final FocusNode _spacePanFocusNode = FocusNode(debugLabel: 'WhiteboardSpacePan');
   Size _canvasSize = Size.zero;
@@ -52,29 +73,36 @@ class _WhiteboardViewState extends State<WhiteboardView> {
   @override
   void initState() {
     super.initState();
-    _controller = MarkdrawController();
+    _controller = SlateMarkdrawController();
+    _serializer = () =>
+        _controller.serializeScene(format: DocumentFormat.excalidraw);
+
+    _registerWorkspaceHooks(widget.workspace, widget.document.id);
 
     final initial = widget.document.initialContent;
     if (initial != null && initial.trim().isNotEmpty) {
-      _controller.loadFromContent(initial, widget.document.suggestedFileName);
+      try {
+        _controller.loadFromContent(initial, widget.document.suggestedFileName);
+      } catch (e) {
+        debugPrint('WhiteboardView: failed to load initial content: $e');
+      }
     }
 
     HardwareKeyboard.instance.addHandler(_handleHardwareKey);
+  }
 
-    widget.workspace.registerSerializer(
-      widget.document.id,
-      () => _controller.serializeScene(format: DocumentFormat.excalidraw),
-    );
-    widget.workspace.registerExportHandlers(
-      widget.document.id,
+  void _registerWorkspaceHooks(WorkspaceController workspace, String tabId) {
+    workspace.registerSerializer(tabId, _serializer);
+    workspace.registerExportHandlers(
+      tabId,
       TabExportHandlers(
         exportPng: ({double pixelRatio = 2.0}) async =>
-            await _controller.exportPng(),
+            await _controller.exportPng(scale: pixelRatio.round().clamp(1, 4)),
         exportSvg: () => _controller.exportSvg(),
       ),
     );
-    widget.workspace.registerViewActions(
-      widget.document.id,
+    workspace.registerViewActions(
+      tabId,
       TabViewActions(
         resetZoom: _controller.resetZoom,
         zoomToFit: _zoomToFit,
@@ -85,6 +113,21 @@ class _WhiteboardViewState extends State<WhiteboardView> {
         ),
       ),
     );
+  }
+
+  @override
+  void didUpdateWidget(covariant WhiteboardView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.document.id != widget.document.id ||
+        oldWidget.workspace != widget.workspace) {
+      oldWidget.workspace.unregisterSerializer(
+        oldWidget.document.id,
+        expected: _serializer,
+      );
+      oldWidget.workspace.unregisterExportHandlers(oldWidget.document.id);
+      oldWidget.workspace.unregisterViewActions(oldWidget.document.id);
+      _registerWorkspaceHooks(widget.workspace, widget.document.id);
+    }
   }
 
   @override
@@ -125,7 +168,10 @@ class _WhiteboardViewState extends State<WhiteboardView> {
     HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     _isSpacePanning.dispose();
     _spacePanFocusNode.dispose();
-    widget.workspace.unregisterSerializer(widget.document.id);
+    widget.workspace.unregisterSerializer(
+      widget.document.id,
+      expected: _serializer,
+    );
     widget.workspace.unregisterExportHandlers(widget.document.id);
     widget.workspace.unregisterViewActions(widget.document.id);
     _controller.dispose();
@@ -205,6 +251,173 @@ class _WhiteboardViewState extends State<WhiteboardView> {
     }
   }
 
+  Future<void> _showCanvasContextMenu(Offset globalPosition) async {
+    if (!mounted ||
+        widget.workspace.isPresentationMode ||
+        _controller.editingTextElementId != null) {
+      return;
+    }
+
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+
+    final colorScheme = Theme.of(context).colorScheme;
+    final mod = PlatformUtils.primaryModifierLabel;
+    final hasSelection = _controller.hasSelection;
+    final isSingle = _controller.isSingleSelected;
+    final canGroup = _controller.canGroupSelected;
+    final canUngroup = _controller.canUngroupSelected;
+    final isLocked = _controller.isSelectionLocked;
+
+    final action = await showMenu<_WhiteboardContextAction>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0),
+        Offset.zero & overlay.size,
+      ),
+      items: <PopupMenuEntry<_WhiteboardContextAction>>[
+        PopupMenuItem<_WhiteboardContextAction>(
+          value: _WhiteboardContextAction.duplicate,
+          enabled: hasSelection,
+          child: _ContextMenuItemRow(
+            icon: Icons.copy_rounded,
+            label: '复制副本',
+            shortcut: '$mod+D',
+            enabled: hasSelection,
+            colorScheme: colorScheme,
+          ),
+        ),
+        PopupMenuItem<_WhiteboardContextAction>(
+          value: _WhiteboardContextAction.group,
+          enabled: canGroup,
+          child: _ContextMenuItemRow(
+            icon: Icons.group_work_rounded,
+            label: '编组',
+            shortcut: '$mod+G',
+            enabled: canGroup,
+            colorScheme: colorScheme,
+          ),
+        ),
+        PopupMenuItem<_WhiteboardContextAction>(
+          value: _WhiteboardContextAction.ungroup,
+          enabled: canUngroup,
+          child: _ContextMenuItemRow(
+            icon: Icons.group_work_outlined,
+            label: '取消编组',
+            shortcut: '$mod+⇧+G',
+            enabled: canUngroup,
+            colorScheme: colorScheme,
+          ),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem<_WhiteboardContextAction>(
+          value: _WhiteboardContextAction.bringToFront,
+          enabled: hasSelection,
+          child: _ContextMenuItemRow(
+            icon: Icons.vertical_align_top_rounded,
+            label: '置于顶层',
+            shortcut: '$mod+⇧+]',
+            enabled: hasSelection,
+            colorScheme: colorScheme,
+          ),
+        ),
+        PopupMenuItem<_WhiteboardContextAction>(
+          value: _WhiteboardContextAction.bringForward,
+          enabled: hasSelection,
+          child: _ContextMenuItemRow(
+            icon: Icons.arrow_upward_rounded,
+            label: '上移一层',
+            shortcut: '$mod+]',
+            enabled: hasSelection,
+            colorScheme: colorScheme,
+          ),
+        ),
+        PopupMenuItem<_WhiteboardContextAction>(
+          value: _WhiteboardContextAction.sendBackward,
+          enabled: hasSelection,
+          child: _ContextMenuItemRow(
+            icon: Icons.arrow_downward_rounded,
+            label: '下移一层',
+            shortcut: '$mod+[',
+            enabled: hasSelection,
+            colorScheme: colorScheme,
+          ),
+        ),
+        PopupMenuItem<_WhiteboardContextAction>(
+          value: _WhiteboardContextAction.sendToBack,
+          enabled: hasSelection,
+          child: _ContextMenuItemRow(
+            icon: Icons.vertical_align_bottom_rounded,
+            label: '置于底层',
+            shortcut: '$mod+⇧+[',
+            enabled: hasSelection,
+            colorScheme: colorScheme,
+          ),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem<_WhiteboardContextAction>(
+          value: _WhiteboardContextAction.toggleLock,
+          enabled: hasSelection,
+          child: _ContextMenuItemRow(
+            icon: isLocked ? Icons.lock_open_rounded : Icons.lock_rounded,
+            label: isLocked ? '解锁' : '锁定',
+            shortcut: '$mod+⇧+L',
+            enabled: hasSelection,
+            colorScheme: colorScheme,
+          ),
+        ),
+        PopupMenuItem<_WhiteboardContextAction>(
+          value: _WhiteboardContextAction.editLink,
+          enabled: isSingle,
+          child: _ContextMenuItemRow(
+            icon: Icons.link_rounded,
+            label: '编辑超链接',
+            shortcut: '$mod+K',
+            enabled: isSingle,
+            colorScheme: colorScheme,
+          ),
+        ),
+        PopupMenuItem<_WhiteboardContextAction>(
+          value: _WhiteboardContextAction.delete,
+          enabled: hasSelection,
+          child: _ContextMenuItemRow(
+            icon: Icons.delete_outline_rounded,
+            label: '删除',
+            shortcut: 'Delete',
+            enabled: hasSelection,
+            colorScheme: colorScheme,
+            destructive: true,
+          ),
+        ),
+      ],
+    );
+
+    if (!mounted || action == null) return;
+    switch (action) {
+      case _WhiteboardContextAction.duplicate:
+        _controller.duplicateSelected();
+      case _WhiteboardContextAction.group:
+        _controller.groupSelected();
+      case _WhiteboardContextAction.ungroup:
+        _controller.ungroupSelected();
+      case _WhiteboardContextAction.bringToFront:
+        _controller.bringToFrontSelected();
+      case _WhiteboardContextAction.bringForward:
+        _controller.bringForwardSelected();
+      case _WhiteboardContextAction.sendBackward:
+        _controller.sendBackwardSelected();
+      case _WhiteboardContextAction.sendToBack:
+        _controller.sendToBackSelected();
+      case _WhiteboardContextAction.toggleLock:
+        _controller.toggleLockSelected();
+      case _WhiteboardContextAction.editLink:
+        _controller.openLinkEditor();
+      case _WhiteboardContextAction.delete:
+        _controller.deleteSelected();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = context.slateTokens;
@@ -224,43 +437,55 @@ class _WhiteboardViewState extends State<WhiteboardView> {
         fit: StackFit.expand,
         children: <Widget>[
           Positioned.fill(
-          child: Listener(
-            behavior: HitTestBehavior.translucent,
-            onPointerDown: (_) {
-              if (_isSpacePanning.value) {
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted && _isSpacePanning.value) {
-                    _spacePanFocusNode.requestFocus();
-                  }
-                });
+          child: _SecondaryPointerGuard(
+            onSecondaryPointerDown: (localPosition) {
+              _controller.beginSecondaryPointerSuppression();
+              if (!isPresentation) {
+                _controller.selectElementAtIfUnselected(localPosition);
               }
             },
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                _canvasSize = constraints.biggest;
-                return MarkdrawEditor(
-                  controller: _controller,
-                  config: MarkdrawEditorConfig(
-                    initialBackground: tokens.canvasBackgroundHex,
-                    showToolbar: false,
-                    showPropertyPanel: false,
-                    showZoomControls: false,
-                    showHelpButton: false,
-                    showLibraryPanel: !isPresentation,
-                    showMarkdownButton: false,
-                    showMenu: false,
-                  ),
-                  onSave: widget.onSave,
-                  onSaveAs: widget.onSaveAs,
-                  onOpen: widget.onOpen,
-                  onExportPng: widget.onExportPng,
-                  onExportSvg: widget.onExportSvg,
-                  onImportLibrary: widget.onImportLibrary,
-                  onExportLibrary: widget.onExportLibrary,
-                  onSceneChanged: (_) =>
-                      widget.workspace.markDirty(widget.document.id),
-                );
+            onSecondaryPointerEnd: _controller.endSecondaryPointerSuppression,
+            onSecondaryTapUp: (globalPosition) {
+              unawaited(_showCanvasContextMenu(globalPosition));
+            },
+            child: Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: (_) {
+                if (_isSpacePanning.value) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted && _isSpacePanning.value) {
+                      _spacePanFocusNode.requestFocus();
+                    }
+                  });
+                }
               },
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  _canvasSize = constraints.biggest;
+                  return MarkdrawEditor(
+                    controller: _controller,
+                    config: MarkdrawEditorConfig(
+                      initialBackground: tokens.canvasBackgroundHex,
+                      showToolbar: false,
+                      showPropertyPanel: false,
+                      showZoomControls: false,
+                      showHelpButton: false,
+                      showLibraryPanel: !isPresentation,
+                      showMarkdownButton: false,
+                      showMenu: false,
+                    ),
+                    onSave: widget.onSave,
+                    onSaveAs: widget.onSaveAs,
+                    onOpen: widget.onOpen,
+                    onExportPng: widget.onExportPng,
+                    onExportSvg: widget.onExportSvg,
+                    onImportLibrary: widget.onImportLibrary,
+                    onExportLibrary: widget.onExportLibrary,
+                    onSceneChanged: (_) =>
+                        widget.workspace.markDirty(widget.document.id),
+                  );
+                },
+              ),
             ),
           ),
         ),
@@ -268,7 +493,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
         // Subtle Spacebar hold-to-pan indicator (isolated via ValueListenableBuilder
         // so MarkdrawEditor never rebuilds mid-pan)
         Positioned(
-          top: 14,
+          top: isPresentation ? 14 : kSlateTopBarHeight + 8,
           left: 0,
           right: 0,
           child: IgnorePointer(
@@ -323,7 +548,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
 
         // Native Chinese M3E floating property panel (top-right) with spring entrance
         Positioned(
-          top: 14,
+          top: isPresentation ? 14 : kSlateTopBarHeight + 8,
           right: 14,
           bottom: 88,
           child: Align(
@@ -368,6 +593,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                         ? WhiteboardPropertyPanel(
                             key: const ValueKey<String>('wb_property_panel'),
                             controller: _controller,
+                            canvasSize: _canvasSize,
                           )
                         : const SizedBox.shrink(),
                   );
@@ -402,6 +628,12 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                 trailing: WhiteboardViewToolbar(
                   onResetZoom: _controller.resetZoom,
                   onZoomToFit: _zoomToFit,
+                  onGroup: !isPresentation && _controller.canGroupSelected
+                      ? _controller.groupSelected
+                      : null,
+                  onUngroup: !isPresentation && _controller.canUngroupSelected
+                      ? _controller.ungroupSelected
+                      : null,
                 ),
               );
             },
@@ -410,5 +642,133 @@ class _WhiteboardViewState extends State<WhiteboardView> {
       ],
       ),
     );
+  }
+}
+
+class _ContextMenuItemRow extends StatelessWidget {
+  const _ContextMenuItemRow({
+    required this.icon,
+    required this.label,
+    required this.shortcut,
+    required this.enabled,
+    required this.colorScheme,
+    this.destructive = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final String shortcut;
+  final bool enabled;
+  final ColorScheme colorScheme;
+  final bool destructive;
+
+  @override
+  Widget build(BuildContext context) {
+    final activeFg = destructive ? colorScheme.error : colorScheme.onSurface;
+    final fg =
+        enabled ? activeFg : colorScheme.onSurface.withValues(alpha: 0.38);
+    final hintColor = enabled
+        ? colorScheme.onSurfaceVariant
+        : colorScheme.onSurface.withValues(alpha: 0.28);
+
+    return Row(
+      children: <Widget>[
+        Icon(icon, size: 17, color: fg),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            label,
+            style: TextStyle(color: fg),
+          ),
+        ),
+        const SizedBox(width: 16),
+        Text(
+          shortcut,
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: hintColor,
+              ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Intercepts secondary mouse button events *before* child [Listener] widgets
+/// run so `markdraw`'s canvas never treats right-clicks as primary pointer
+/// down/up actions.
+class _SecondaryPointerGuard extends SingleChildRenderObjectWidget {
+  const _SecondaryPointerGuard({
+    required this.onSecondaryPointerDown,
+    required this.onSecondaryPointerEnd,
+    required this.onSecondaryTapUp,
+    required super.child,
+  });
+
+  final ValueChanged<Offset> onSecondaryPointerDown;
+  final VoidCallback onSecondaryPointerEnd;
+  final ValueChanged<Offset> onSecondaryTapUp;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) {
+    return _RenderSecondaryPointerGuard(
+      onSecondaryPointerDown: onSecondaryPointerDown,
+      onSecondaryPointerEnd: onSecondaryPointerEnd,
+      onSecondaryTapUp: onSecondaryTapUp,
+    );
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _RenderSecondaryPointerGuard renderObject,
+  ) {
+    renderObject
+      ..onSecondaryPointerDown = onSecondaryPointerDown
+      ..onSecondaryPointerEnd = onSecondaryPointerEnd
+      ..onSecondaryTapUp = onSecondaryTapUp;
+  }
+}
+
+class _RenderSecondaryPointerGuard extends RenderProxyBox {
+  _RenderSecondaryPointerGuard({
+    required this.onSecondaryPointerDown,
+    required this.onSecondaryPointerEnd,
+    required this.onSecondaryTapUp,
+  });
+
+  ValueChanged<Offset> onSecondaryPointerDown;
+  VoidCallback onSecondaryPointerEnd;
+  ValueChanged<Offset> onSecondaryTapUp;
+
+  int? _activeSecondaryPointer;
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    if (!size.contains(position)) return false;
+    // Register self *before* children so handleEvent runs prior to EditorCanvas.
+    result.add(BoxHitTestEntry(this, position));
+    hitTestChildren(result, position: position);
+    return true;
+  }
+
+  @override
+  void handleEvent(PointerEvent event, BoxHitTestEntry entry) {
+    if (event is PointerDownEvent &&
+        (event.buttons & kSecondaryMouseButton) != 0) {
+      _activeSecondaryPointer = event.pointer;
+      onSecondaryPointerDown(event.localPosition);
+    } else if (event is PointerUpEvent &&
+        event.pointer == _activeSecondaryPointer) {
+      _activeSecondaryPointer = null;
+      final globalPos = event.position;
+      scheduleMicrotask(() {
+        onSecondaryPointerEnd();
+        onSecondaryTapUp(globalPos);
+      });
+    } else if (event is PointerCancelEvent &&
+        event.pointer == _activeSecondaryPointer) {
+      _activeSecondaryPointer = null;
+      scheduleMicrotask(onSecondaryPointerEnd);
+    }
   }
 }

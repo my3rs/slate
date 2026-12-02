@@ -59,14 +59,17 @@ class ShortcutsHelpDialog extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    const _ShortcutSection(
+                    _ShortcutSection(
                       title: '白板工具',
                       items: <(String, String)>[
-                        ('V / H', '选择 / 平移'),
-                        ('按住 Space', '临时平移画布'),
-                        ('R / E / D / F', '矩形 / 椭圆 / 菱形 / 画框'),
-                        ('L / A / P / T', '直线 / 箭头 / 画笔 / 文本'),
-                        ('Delete', '删除选中'),
+                        const ('V / H', '选择 / 平移'),
+                        const ('按住 Space', '临时平移画布'),
+                        const ('R / E / D / F', '矩形 / 椭圆 / 菱形 / 画框'),
+                        const ('L / A / P / T', '直线 / 箭头 / 画笔 / 文本'),
+                        ('$mod+G / $mod+⇧+G', '编组 / 取消编组'),
+                        ('$mod+[ / $mod+]', '下移 / 上移图层'),
+                        ('$mod+D / $mod+⇧+L', '复制副本 / 锁定解锁'),
+                        ('$mod+K / Delete', '超链接 / 删除选中'),
                       ],
                     ),
                     const SizedBox(height: 12),

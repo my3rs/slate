@@ -13,6 +13,7 @@ import '../../core/widgets/canvas_floating_bar.dart';
 import '../../core/widgets/m3e_connected_button_group.dart';
 import '../../core/widgets/slate_text_prompt_dialog.dart';
 import '../../core/widgets/slate_toast.dart';
+import '../../core/widgets/window_chrome.dart';
 import '../../data/storage/local_file_repository.dart';
 import '../workspace/workspace_controller.dart';
 import 'widgets/mindmap_canvas_style_panel.dart';
@@ -60,6 +61,7 @@ class _MindMapViewState extends State<MindMapView> {
 
   late final MindMapData _initialData;
   late final MindMapController _controller;
+  late final DocumentSerializer _serializer;
   StreamSubscription<MindMapEvent>? _eventSub;
   Map<String, dynamic>? _loadedRootJson;
 
@@ -89,10 +91,19 @@ class _MindMapViewState extends State<MindMapView> {
       initialData: _initialData,
       config: _buildConfig(readOnly: false),
     );
+    _serializer = _controller.exportToJson;
+
+    // Register workspace hooks immediately so hydration anomalies can never
+    // leave a mounted tab unable to save or export.
+    _registerWorkspaceHooks(widget.workspace, widget.document.id);
 
     // Hydrate icons, hyperlinks, styles, and collapsed state for loaded files.
     if (_loadedRootJson != null) {
-      _hydrateNodeAttributes(_loadedRootJson!, _controller.getData().nodeData);
+      try {
+        _hydrateNodeAttributes(_loadedRootJson!, _controller.getData().nodeData);
+      } catch (e) {
+        debugPrint('MindMapView: failed to hydrate node attributes: $e');
+      }
     }
 
     _eventSub = _controller.eventStream.listen((event) {
@@ -112,26 +123,40 @@ class _MindMapViewState extends State<MindMapView> {
         setState(() => _interactionMode = MindMapInteractionMode.normal);
       }
     });
+  }
 
-    widget.workspace.registerSerializer(
-      widget.document.id,
-      _controller.exportToJson,
-    );
-    widget.workspace.registerExportHandlers(
-      widget.document.id,
+  void _registerWorkspaceHooks(WorkspaceController workspace, String tabId) {
+    workspace.registerSerializer(tabId, _serializer);
+    workspace.registerExportHandlers(
+      tabId,
       TabExportHandlers(
         exportPng: ({double pixelRatio = 2.0}) =>
             _controller.exportToPng(pixelRatio: pixelRatio),
       ),
     );
-    widget.workspace.registerViewActions(
-      widget.document.id,
+    workspace.registerViewActions(
+      tabId,
       TabViewActions(
         toggleFocusMode: _toggleFocusMode,
         resetZoom: _resetZoomAndCenter,
         zoomToFit: _controller.fitToView,
       ),
     );
+  }
+
+  @override
+  void didUpdateWidget(covariant MindMapView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.document.id != widget.document.id ||
+        oldWidget.workspace != widget.workspace) {
+      oldWidget.workspace.unregisterSerializer(
+        oldWidget.document.id,
+        expected: _serializer,
+      );
+      oldWidget.workspace.unregisterExportHandlers(oldWidget.document.id);
+      oldWidget.workspace.unregisterViewActions(oldWidget.document.id);
+      _registerWorkspaceHooks(widget.workspace, widget.document.id);
+    }
   }
 
   @override
@@ -152,7 +177,10 @@ class _MindMapViewState extends State<MindMapView> {
   @override
   void dispose() {
     _eventSub?.cancel();
-    widget.workspace.unregisterSerializer(widget.document.id);
+    widget.workspace.unregisterSerializer(
+      widget.document.id,
+      expected: _serializer,
+    );
     widget.workspace.unregisterExportHandlers(widget.document.id);
     widget.workspace.unregisterViewActions(widget.document.id);
     _controller.dispose();
@@ -183,11 +211,17 @@ class _MindMapViewState extends State<MindMapView> {
         MindMapTheme resolvedTheme = defaultTheme;
         final rawTheme = payload?['theme'];
         if (rawTheme is Map<String, dynamic>) {
-          resolvedTheme = MindMapTheme.fromJson(rawTheme);
-          _hasCustomTheme = true;
+          try {
+            resolvedTheme = MindMapTheme.fromJson(rawTheme);
+            _hasCustomTheme = true;
+          } catch (e) {
+            debugPrint('MindMapView: failed to parse saved theme: $e');
+          }
         }
-        final rawDir = payload?['direction'] as String?;
-        final direction = LayoutDirectionExtension.fromJson(rawDir);
+        final rawDir = payload?['direction'];
+        final direction = rawDir is String
+            ? LayoutDirectionExtension.fromJson(rawDir)
+            : LayoutDirection.side;
         return MindMapData(
           nodeData: _parseNode(rootMap),
           theme: resolvedTheme,
@@ -210,7 +244,7 @@ class _MindMapViewState extends State<MindMapView> {
   }
 
   NodeData _parseNode(Map<String, dynamic> map) {
-    final topic = (map['topic'] as String?) ?? '节点';
+    final topic = map['topic']?.toString() ?? '节点';
     final rawChildren = map['children'];
     final children = <NodeData>[];
     if (rawChildren is List) {
@@ -1038,7 +1072,7 @@ class _MindMapViewState extends State<MindMapView> {
 
         // Focus mode / interactive guidance pill (top-center) with M3E spring entrance
         Positioned(
-          top: 14,
+          top: isPresentation ? 14 : kSlateTopBarHeight + 8,
           left: 0,
           right: 0,
           child: Center(
@@ -1129,7 +1163,7 @@ class _MindMapViewState extends State<MindMapView> {
 
         // Floating M3E Canvas Style Panel (top-right) with spring scale+fade
         Positioned(
-          top: 14,
+          top: isPresentation ? 14 : kSlateTopBarHeight + 8,
           right: 14,
           bottom: 88,
           child: Align(

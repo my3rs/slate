@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:markdraw/markdraw.dart' hide TextAlign;
 import 'package:material_ui/material_ui.dart' hide Element, SelectionOverlay;
 
+import '../../../core/utils/platform_utils.dart';
 import '../../../core/widgets/canvas_floating_bar.dart';
 
 /// M3E bottom-center drawing toolbar for the whiteboard canvas.
@@ -123,21 +124,46 @@ class WhiteboardFloatingToolbar extends StatelessWidget {
   }
 }
 
-/// Bottom-right view control pill for the whiteboard canvas (Reset zoom / Fit).
+/// Bottom-right control pill for the whiteboard canvas
+/// (Group / Ungroup + Reset zoom / Fit).
 class WhiteboardViewToolbar extends StatelessWidget {
   const WhiteboardViewToolbar({
     super.key,
     required this.onResetZoom,
     required this.onZoomToFit,
+    this.onGroup,
+    this.onUngroup,
   });
 
   final VoidCallback onResetZoom;
   final VoidCallback onZoomToFit;
+  final VoidCallback? onGroup;
+  final VoidCallback? onUngroup;
 
   @override
   Widget build(BuildContext context) {
+    final mod = PlatformUtils.primaryModifierLabel;
+    final dividerColor =
+        Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.6);
+
     return CanvasFloatingBar(
       children: <Widget>[
+        CanvasToolIconButton(
+          icon: Icons.group_work_rounded,
+          tooltip: '编组 ($mod+G)',
+          onPressed: onGroup,
+        ),
+        CanvasToolIconButton(
+          icon: Icons.group_work_outlined,
+          tooltip: '取消编组 ($mod+⇧+G)',
+          onPressed: onUngroup,
+        ),
+        Container(
+          width: 1,
+          height: 20,
+          margin: const EdgeInsets.symmetric(horizontal: 4),
+          color: dividerColor,
+        ),
         CanvasToolIconButton(
           icon: Icons.restart_alt_rounded,
           tooltip: '重置缩放 (100%)',
