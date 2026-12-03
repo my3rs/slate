@@ -11,14 +11,23 @@ import '../../core/theme/slate_motion.dart';
 import '../../core/theme/slate_tokens.dart';
 import '../../core/utils/platform_utils.dart';
 import '../../core/widgets/canvas_floating_bar.dart';
+import '../../core/widgets/canvas_laser_overlay.dart';
+import '../../core/widgets/canvas_minimap.dart';
+import '../../core/widgets/slate_menu.dart';
+import '../../core/widgets/slate_text_prompt_dialog.dart';
+import '../../core/widgets/slate_toast.dart';
 import '../../core/widgets/window_chrome.dart';
 import '../workspace/workspace_controller.dart';
 import 'slate_markdraw_controller.dart';
 import 'widgets/whiteboard_floating_toolbar.dart';
+import 'widgets/whiteboard_group_icons.dart';
+import 'widgets/whiteboard_library_panel.dart';
+import 'widgets/whiteboard_minimap.dart';
 import 'widgets/whiteboard_property_panel.dart';
 
 enum _WhiteboardContextAction {
   duplicate,
+  addToLibrary,
   group,
   ungroup,
   bringToFront,
@@ -45,6 +54,7 @@ class WhiteboardView extends StatefulWidget {
     required this.onExportSvg,
     required this.onImportLibrary,
     required this.onExportLibrary,
+    this.onExportLibraryItems,
   });
 
   final TabDocument document;
@@ -56,6 +66,8 @@ class WhiteboardView extends StatefulWidget {
   final VoidCallback onExportSvg;
   final VoidCallback onImportLibrary;
   final VoidCallback onExportLibrary;
+  final Future<void> Function(Set<String> itemIds, {String? suggestedName})?
+      onExportLibraryItems;
 
   @override
   State<WhiteboardView> createState() => _WhiteboardViewState();
@@ -65,10 +77,13 @@ class _WhiteboardViewState extends State<WhiteboardView> {
   late final SlateMarkdrawController _controller;
   late final String Function() _serializer;
   final ValueNotifier<bool> _isSpacePanning = ValueNotifier<bool>(false);
+  final ValueNotifier<Size> _canvasSizeNotifier =
+      ValueNotifier<Size>(Size.zero);
   final FocusNode _spacePanFocusNode = FocusNode(debugLabel: 'WhiteboardSpacePan');
   Size _canvasSize = Size.zero;
   ToolType? _toolBeforeSpace;
   Brightness? _syncedBrightness;
+  bool _isMinimapVisible = false;
 
   @override
   void initState() {
@@ -167,6 +182,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     _isSpacePanning.dispose();
+    _canvasSizeNotifier.dispose();
     _spacePanFocusNode.dispose();
     widget.workspace.unregisterSerializer(
       widget.document.id,
@@ -245,9 +261,87 @@ class _WhiteboardViewState extends State<WhiteboardView> {
     }
   }
 
+  void _zoomIn() {
+    if (_canvasSize.width > 0 && _canvasSize.height > 0) {
+      _controller.zoomIn(_canvasSize);
+    }
+  }
+
+  void _zoomOut() {
+    if (_canvasSize.width > 0 && _canvasSize.height > 0) {
+      _controller.zoomOut(_canvasSize);
+    }
+  }
+
   void _zoomToFit() {
     if (_canvasSize.width > 0 && _canvasSize.height > 0) {
       _controller.zoomToFit(_canvasSize);
+    }
+  }
+
+  void _toggleMinimap() {
+    setState(() => _isMinimapVisible = !_isMinimapVisible);
+  }
+
+  void _placeLibraryItem(LibraryItem item) {
+    final effectiveSize = (_canvasSize.width > 0 && _canvasSize.height > 0)
+        ? _canvasSize
+        : const Size(800, 600);
+    _controller.placeLibraryItem(item, effectiveSize);
+    widget.workspace.markDirty(widget.document.id);
+  }
+
+  Future<void> _addSelectionToLibrary() async {
+    final selected = _controller.selectedElements;
+    if (selected.isEmpty) return;
+
+    final store = widget.workspace.whiteboardLibrary;
+    final defaultName = '素材 ${store.length + 1}';
+    final chosenName = await SlateTextPromptDialog.show(
+      context,
+      title: '保存到素材库',
+      subtitle: '将选中的 ${selected.length} 个元素保存为可复用素材',
+      confirmLabel: '保存',
+      labelText: '素材名称',
+      initialValue: defaultName,
+      selectAllOnOpen: true,
+    );
+    if (!mounted || chosenName == null) return;
+
+    final item = await store.addFromElements(
+      elements: selected,
+      name: chosenName,
+      allSceneElements: _controller.editorState.scene.activeElements,
+      sceneFiles: _controller.editorState.scene.files,
+    );
+    if (!mounted || item == null) return;
+    widget.workspace.setWhiteboardLibraryOpen(true);
+    SlateToast.show(context, '已保存「${item.name}」到素材库');
+  }
+
+  Future<void> _exportLibraryItems(
+    Set<String> itemIds, {
+    String? suggestedName,
+  }) async {
+    if (widget.onExportLibraryItems != null) {
+      await widget.onExportLibraryItems!(
+        itemIds,
+        suggestedName: suggestedName,
+      );
+      return;
+    }
+    try {
+      final msg = await widget.workspace.exportWhiteboardLibrary(
+        itemIds: itemIds,
+        suggestedName: suggestedName,
+      );
+      if (msg != null && mounted) {
+        SlateToast.show(context, msg);
+      }
+    } catch (e) {
+      if (mounted) {
+        SlateToast.show(context, '导出素材失败：$e', isError: true);
+      }
     }
   }
 
@@ -272,123 +366,91 @@ class _WhiteboardViewState extends State<WhiteboardView> {
 
     final action = await showMenu<_WhiteboardContextAction>(
       context: context,
+      constraints: const BoxConstraints(minWidth: 184, maxWidth: 248),
+      menuPadding: kSlateMenuPadding,
       position: RelativeRect.fromRect(
         Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0),
         Offset.zero & overlay.size,
       ),
       items: <PopupMenuEntry<_WhiteboardContextAction>>[
-        PopupMenuItem<_WhiteboardContextAction>(
+        slatePopupMenuItem<_WhiteboardContextAction>(
           value: _WhiteboardContextAction.duplicate,
           enabled: hasSelection,
-          child: _ContextMenuItemRow(
-            icon: Icons.copy_rounded,
-            label: '复制副本',
-            shortcut: '$mod+D',
-            enabled: hasSelection,
-            colorScheme: colorScheme,
-          ),
+          icon: Icons.copy_rounded,
+          label: '复制副本',
+          shortcut: '$mod+D',
         ),
-        PopupMenuItem<_WhiteboardContextAction>(
+        slatePopupMenuItem<_WhiteboardContextAction>(
+          value: _WhiteboardContextAction.addToLibrary,
+          enabled: hasSelection,
+          icon: Icons.library_add_outlined,
+          label: '添加到素材库',
+        ),
+        slatePopupMenuItem<_WhiteboardContextAction>(
           value: _WhiteboardContextAction.group,
           enabled: canGroup,
-          child: _ContextMenuItemRow(
-            icon: Icons.group_work_rounded,
-            label: '编组',
-            shortcut: '$mod+G',
-            enabled: canGroup,
-            colorScheme: colorScheme,
-          ),
+          iconWidget: const WhiteboardGroupIcon(),
+          label: '编组',
+          shortcut: '$mod+G',
         ),
-        PopupMenuItem<_WhiteboardContextAction>(
+        slatePopupMenuItem<_WhiteboardContextAction>(
           value: _WhiteboardContextAction.ungroup,
           enabled: canUngroup,
-          child: _ContextMenuItemRow(
-            icon: Icons.group_work_outlined,
-            label: '取消编组',
-            shortcut: '$mod+⇧+G',
-            enabled: canUngroup,
-            colorScheme: colorScheme,
-          ),
+          iconWidget: const WhiteboardUngroupIcon(),
+          label: '取消编组',
+          shortcut: '$mod+⇧+G',
         ),
-        const PopupMenuDivider(),
-        PopupMenuItem<_WhiteboardContextAction>(
+        kSlateMenuDivider,
+        slatePopupMenuItem<_WhiteboardContextAction>(
           value: _WhiteboardContextAction.bringToFront,
           enabled: hasSelection,
-          child: _ContextMenuItemRow(
-            icon: Icons.vertical_align_top_rounded,
-            label: '置于顶层',
-            shortcut: '$mod+⇧+]',
-            enabled: hasSelection,
-            colorScheme: colorScheme,
-          ),
+          icon: Icons.vertical_align_top_rounded,
+          label: '置于顶层',
+          shortcut: '$mod+⇧+]',
         ),
-        PopupMenuItem<_WhiteboardContextAction>(
+        slatePopupMenuItem<_WhiteboardContextAction>(
           value: _WhiteboardContextAction.bringForward,
           enabled: hasSelection,
-          child: _ContextMenuItemRow(
-            icon: Icons.arrow_upward_rounded,
-            label: '上移一层',
-            shortcut: '$mod+]',
-            enabled: hasSelection,
-            colorScheme: colorScheme,
-          ),
+          icon: Icons.arrow_upward_rounded,
+          label: '上移一层',
+          shortcut: '$mod+]',
         ),
-        PopupMenuItem<_WhiteboardContextAction>(
+        slatePopupMenuItem<_WhiteboardContextAction>(
           value: _WhiteboardContextAction.sendBackward,
           enabled: hasSelection,
-          child: _ContextMenuItemRow(
-            icon: Icons.arrow_downward_rounded,
-            label: '下移一层',
-            shortcut: '$mod+[',
-            enabled: hasSelection,
-            colorScheme: colorScheme,
-          ),
+          icon: Icons.arrow_downward_rounded,
+          label: '下移一层',
+          shortcut: '$mod+[',
         ),
-        PopupMenuItem<_WhiteboardContextAction>(
+        slatePopupMenuItem<_WhiteboardContextAction>(
           value: _WhiteboardContextAction.sendToBack,
           enabled: hasSelection,
-          child: _ContextMenuItemRow(
-            icon: Icons.vertical_align_bottom_rounded,
-            label: '置于底层',
-            shortcut: '$mod+⇧+[',
-            enabled: hasSelection,
-            colorScheme: colorScheme,
-          ),
+          icon: Icons.vertical_align_bottom_rounded,
+          label: '置于底层',
+          shortcut: '$mod+⇧+[',
         ),
-        const PopupMenuDivider(),
-        PopupMenuItem<_WhiteboardContextAction>(
+        kSlateMenuDivider,
+        slatePopupMenuItem<_WhiteboardContextAction>(
           value: _WhiteboardContextAction.toggleLock,
           enabled: hasSelection,
-          child: _ContextMenuItemRow(
-            icon: isLocked ? Icons.lock_open_rounded : Icons.lock_rounded,
-            label: isLocked ? '解锁' : '锁定',
-            shortcut: '$mod+⇧+L',
-            enabled: hasSelection,
-            colorScheme: colorScheme,
-          ),
+          icon: isLocked ? Icons.lock_open_rounded : Icons.lock_rounded,
+          label: isLocked ? '解锁' : '锁定',
+          shortcut: '$mod+⇧+L',
         ),
-        PopupMenuItem<_WhiteboardContextAction>(
+        slatePopupMenuItem<_WhiteboardContextAction>(
           value: _WhiteboardContextAction.editLink,
           enabled: isSingle,
-          child: _ContextMenuItemRow(
-            icon: Icons.link_rounded,
-            label: '编辑超链接',
-            shortcut: '$mod+K',
-            enabled: isSingle,
-            colorScheme: colorScheme,
-          ),
+          icon: Icons.link_rounded,
+          label: '编辑超链接',
+          shortcut: '$mod+K',
         ),
-        PopupMenuItem<_WhiteboardContextAction>(
+        slatePopupMenuItem<_WhiteboardContextAction>(
           value: _WhiteboardContextAction.delete,
           enabled: hasSelection,
-          child: _ContextMenuItemRow(
-            icon: Icons.delete_outline_rounded,
-            label: '删除',
-            shortcut: 'Delete',
-            enabled: hasSelection,
-            colorScheme: colorScheme,
-            destructive: true,
-          ),
+          icon: Icons.delete_outline_rounded,
+          label: '删除',
+          shortcut: 'Delete',
+          foregroundColor: colorScheme.error,
         ),
       ],
     );
@@ -397,6 +459,8 @@ class _WhiteboardViewState extends State<WhiteboardView> {
     switch (action) {
       case _WhiteboardContextAction.duplicate:
         _controller.duplicateSelected();
+      case _WhiteboardContextAction.addToLibrary:
+        unawaited(_addSelectionToLibrary());
       case _WhiteboardContextAction.group:
         _controller.groupSelected();
       case _WhiteboardContextAction.ungroup:
@@ -461,7 +525,15 @@ class _WhiteboardViewState extends State<WhiteboardView> {
               },
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  _canvasSize = constraints.biggest;
+                  final nextSize = constraints.biggest;
+                  if (nextSize != _canvasSize) {
+                    _canvasSize = nextSize;
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted && _canvasSizeNotifier.value != nextSize) {
+                        _canvasSizeNotifier.value = nextSize;
+                      }
+                    });
+                  }
                   return MarkdrawEditor(
                     controller: _controller,
                     config: MarkdrawEditorConfig(
@@ -470,7 +542,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                       showPropertyPanel: false,
                       showZoomControls: false,
                       showHelpButton: false,
-                      showLibraryPanel: !isPresentation,
+                      showLibraryPanel: false,
                       showMarkdownButton: false,
                       showMenu: false,
                     ),
@@ -487,6 +559,20 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                 },
               ),
             ),
+          ),
+        ),
+
+        // Glowing optical laser pointer overlay (replaces markdraw's plain red line)
+        Positioned.fill(
+          child: ListenableBuilder(
+            listenable: _controller,
+            builder: (context, _) {
+              return CanvasLaserOverlay(
+                key: const ValueKey<String>('whiteboard_laser_overlay'),
+                enabled: _controller.editorState.activeToolType == ToolType.laser,
+                consumePointerEvents: false,
+              );
+            },
           ),
         ),
 
@@ -540,6 +626,66 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                       ),
                     ),
                   ),
+                );
+              },
+            ),
+          ),
+        ),
+
+        // Native Chinese M3E floating library manager (top-left)
+        Positioned(
+          top: isPresentation ? 14 : kSlateTopBarHeight + 8,
+          left: 14,
+          bottom: 88,
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: ListenableBuilder(
+              listenable: widget.workspace,
+              builder: (context, _) {
+                final showLibrary = !isPresentation &&
+                    widget.workspace.isWhiteboardLibraryOpen;
+                return AnimatedSwitcher(
+                  duration: SlateMotion.resolveDuration(
+                    context,
+                    duration: SlateMotion.standardDuration,
+                  ),
+                  reverseDuration: SlateMotion.resolveDuration(
+                    context,
+                    duration: SlateMotion.fastDuration,
+                  ),
+                  transitionBuilder: (child, anim) {
+                    return FadeTransition(
+                      opacity: CurvedAnimation(
+                        parent: anim,
+                        curve: SlateMotion.effectsCurve,
+                      ),
+                      child: ScaleTransition(
+                        alignment: Alignment.topLeft,
+                        scale: Tween<double>(begin: 0.94, end: 1.0).animate(
+                          CurvedAnimation(
+                            parent: anim,
+                            curve: SlateMotion.spatialCurve,
+                          ),
+                        ),
+                        child: child,
+                      ),
+                    );
+                  },
+                  child: showLibrary
+                      ? WhiteboardLibraryPanel(
+                          key: const ValueKey<String>('wb_library_panel'),
+                          store: widget.workspace.whiteboardLibrary,
+                          controller: _controller,
+                          canvasSize: _canvasSize,
+                          onImportLibrary: widget.onImportLibrary,
+                          onExportLibrary: widget.onExportLibrary,
+                          onExportSelectedItems: _exportLibraryItems,
+                          onPlaceItem: _placeLibraryItem,
+                          onAddSelectionToLibrary: _addSelectionToLibrary,
+                          onClose: () =>
+                              widget.workspace.setWhiteboardLibraryOpen(false),
+                        )
+                      : const SizedBox.shrink(),
                 );
               },
             ),
@@ -603,6 +749,25 @@ class _WhiteboardViewState extends State<WhiteboardView> {
           ),
         ),
 
+        // Floating M3E Minimap (bottom-right, above view toolbar)
+        Positioned(
+          right: 16,
+          bottom: 84,
+          child: CanvasMinimapOverlay(
+            visible: _isMinimapVisible,
+            child: ValueListenableBuilder<Size>(
+              key: const ValueKey<String>('whiteboard_minimap'),
+              valueListenable: _canvasSizeNotifier,
+              builder: (context, size, _) {
+                return WhiteboardMinimap(
+                  controller: _controller,
+                  canvasSize: size,
+                );
+              },
+            ),
+          ),
+        ),
+
         // Three-zone M3E bottom dock:
         // left = history, center = drawing tools, right = view controls
         Positioned(
@@ -625,15 +790,39 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                   activeTool: _controller.editorState.activeToolType,
                   onSelectTool: _controller.switchTool,
                 ),
-                trailing: WhiteboardViewToolbar(
-                  onResetZoom: _controller.resetZoom,
-                  onZoomToFit: _zoomToFit,
-                  onGroup: !isPresentation && _controller.canGroupSelected
-                      ? _controller.groupSelected
-                      : null,
-                  onUngroup: !isPresentation && _controller.canUngroupSelected
-                      ? _controller.ungroupSelected
-                      : null,
+                trailing: ListenableBuilder(
+                  listenable: Listenable.merge(<Listenable>[
+                    widget.workspace,
+                    widget.workspace.whiteboardLibrary,
+                  ]),
+                  builder: (context, _) {
+                    final zoom = _controller.editorState.viewport.zoom;
+                    final config = _controller.config;
+                    return WhiteboardViewToolbar(
+                      zoom: zoom,
+                      onZoomOut: zoom > config.minZoom + 1e-6 ? _zoomOut : null,
+                      onZoomIn: zoom < config.maxZoom - 1e-6 ? _zoomIn : null,
+                      onResetZoom: _controller.resetZoom,
+                      onZoomToFit: _zoomToFit,
+                      isMinimapVisible: _isMinimapVisible,
+                      onToggleMinimap: _toggleMinimap,
+                      isLibraryVisible:
+                          !isPresentation &&
+                          widget.workspace.isWhiteboardLibraryOpen,
+                      onToggleLibrary: !isPresentation
+                          ? widget.workspace.toggleWhiteboardLibrary
+                          : null,
+                      libraryItemCount:
+                          widget.workspace.whiteboardLibrary.length,
+                      onGroup: !isPresentation && _controller.canGroupSelected
+                          ? _controller.groupSelected
+                          : null,
+                      onUngroup:
+                          !isPresentation && _controller.canUngroupSelected
+                              ? _controller.ungroupSelected
+                              : null,
+                    );
+                  },
                 ),
               );
             },
@@ -641,54 +830,6 @@ class _WhiteboardViewState extends State<WhiteboardView> {
         ),
       ],
       ),
-    );
-  }
-}
-
-class _ContextMenuItemRow extends StatelessWidget {
-  const _ContextMenuItemRow({
-    required this.icon,
-    required this.label,
-    required this.shortcut,
-    required this.enabled,
-    required this.colorScheme,
-    this.destructive = false,
-  });
-
-  final IconData icon;
-  final String label;
-  final String shortcut;
-  final bool enabled;
-  final ColorScheme colorScheme;
-  final bool destructive;
-
-  @override
-  Widget build(BuildContext context) {
-    final activeFg = destructive ? colorScheme.error : colorScheme.onSurface;
-    final fg =
-        enabled ? activeFg : colorScheme.onSurface.withValues(alpha: 0.38);
-    final hintColor = enabled
-        ? colorScheme.onSurfaceVariant
-        : colorScheme.onSurface.withValues(alpha: 0.28);
-
-    return Row(
-      children: <Widget>[
-        Icon(icon, size: 17, color: fg),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(
-            label,
-            style: TextStyle(color: fg),
-          ),
-        ),
-        const SizedBox(width: 16),
-        Text(
-          shortcut,
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: hintColor,
-              ),
-        ),
-      ],
     );
   }
 }

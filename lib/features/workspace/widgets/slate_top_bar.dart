@@ -6,11 +6,13 @@ import '../../../core/theme/slate_motion.dart';
 import '../../../core/theme/slate_tokens.dart';
 import '../../../core/utils/platform_utils.dart';
 import '../../../core/widgets/m3e_split_button.dart';
+import '../../../core/widgets/slate_menu.dart';
 import '../../../core/widgets/window_chrome.dart';
 import '../workspace_controller.dart';
 
 enum SlateExportAction {
   exportDocument,
+  toggleLibrary,
   importLibrary,
   exportLibrary,
 }
@@ -19,6 +21,7 @@ enum _TopBarMenuAction {
   saveAs,
   openFile,
   exportDocument,
+  toggleLibrary,
   importLibrary,
   exportLibrary,
   presentation,
@@ -64,56 +67,55 @@ class SlateTopBar extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final activeType = workspace.activeTab?.type ?? DocumentType.whiteboard;
 
-    return WindowDragArea(
-      child: Container(
-        height: kSlateTopBarHeight,
-        color: Colors.transparent,
-        padding: EdgeInsets.only(
-          right: showWindowsCaptionButtons ? 0 : 12,
-        ),
-        child: Row(
-          children: <Widget>[
-            // Reserve space for native macOS traffic lights & fixed sidebar toggle
-            AnimatedContainer(
-              width: leadingInset,
-              duration: SlateMotion.resolveDuration(
-                context,
-                duration: SlateMotion.panelDuration,
-              ),
-              curve: SlateMotion.spatialDefaultCurve,
+    return SizedBox(
+      height: kSlateTopBarHeight,
+      child: Stack(
+        children: <Widget>[
+          const Positioned.fill(
+            child: WindowDragArea(child: SizedBox.expand()),
+          ),
+          Padding(
+            padding: EdgeInsets.only(
+              right: showWindowsCaptionButtons ? 0 : 12,
             ),
-
-            // Scrollable M3E shape-morphing tabs with draggable empty space
-            Expanded(
-              child: Stack(
-                alignment: Alignment.centerLeft,
-                children: <Widget>[
-                  const Positioned.fill(
-                    child: WindowDragArea(child: SizedBox.expand()),
+            child: Row(
+              children: <Widget>[
+                // Reserve space for native macOS traffic lights & fixed sidebar toggle
+                AnimatedContainer(
+                  width: leadingInset,
+                  duration: SlateMotion.resolveDuration(
+                    context,
+                    duration: SlateMotion.panelDuration,
                   ),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        for (int index = 0;
-                            index < workspace.tabs.length;
-                            index++) ...<Widget>[
-                          if (index > 0) const SizedBox(width: 6),
-                          _M3ETabChip(
-                            tab: workspace.tabs[index],
-                            isActive: index == workspace.activeIndex,
-                            onTap: () => workspace.selectTab(index),
-                            onClose: () => onRequestCloseTab(index),
-                          ),
+                  curve: SlateMotion.spatialDefaultCurve,
+                ),
+
+                // Scrollable M3E shape-morphing tabs with draggable empty space
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          for (int index = 0;
+                              index < workspace.tabs.length;
+                              index++) ...<Widget>[
+                            if (index > 0) const SizedBox(width: 6),
+                            _M3ETabChip(
+                              tab: workspace.tabs[index],
+                              isActive: index == workspace.activeIndex,
+                              onTap: () => workspace.selectTab(index),
+                              onClose: () => onRequestCloseTab(index),
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
                   ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 10),
+                ),
+                const SizedBox(width: 10),
 
             // Unified Save + More M3E split button (no standalone overflow button)
             M3ESplitButton<_TopBarMenuAction>(
@@ -121,6 +123,7 @@ class SlateTopBar extends StatelessWidget {
             label: '保存',
             primaryTooltip: '保存 (${PlatformUtils.shortcutHint('S')})',
             menuTooltip: '更多',
+            emphasized: workspace.activeTab?.isDirty ?? false,
             onPrimaryPressed: onSave,
             onSelected: (action) {
               switch (action) {
@@ -130,6 +133,8 @@ class SlateTopBar extends StatelessWidget {
                   onOpen();
                 case _TopBarMenuAction.exportDocument:
                   onExportAction(SlateExportAction.exportDocument);
+                case _TopBarMenuAction.toggleLibrary:
+                  onExportAction(SlateExportAction.toggleLibrary);
                 case _TopBarMenuAction.importLibrary:
                   onExportAction(SlateExportAction.importLibrary);
                 case _TopBarMenuAction.exportLibrary:
@@ -145,104 +150,65 @@ class SlateTopBar extends StatelessWidget {
               }
             },
             itemBuilder: (context) => <PopupMenuEntry<_TopBarMenuAction>>[
-              PopupMenuItem<_TopBarMenuAction>(
+              slatePopupMenuItem<_TopBarMenuAction>(
                 value: _TopBarMenuAction.saveAs,
-                child: Row(
-                  children: <Widget>[
-                    const Icon(Icons.save_as_outlined, size: 18),
-                    const SizedBox(width: 10),
-                    Text('另存为 (${PlatformUtils.shortcutHint('⇧S')})'),
-                  ],
-                ),
+                icon: Icons.save_as_outlined,
+                label: '另存为',
               ),
-              PopupMenuItem<_TopBarMenuAction>(
+              slatePopupMenuItem<_TopBarMenuAction>(
                 value: _TopBarMenuAction.openFile,
-                child: Row(
-                  children: <Widget>[
-                    const Icon(Icons.folder_open_rounded, size: 18),
-                    const SizedBox(width: 10),
-                    Text('打开文件 (${PlatformUtils.shortcutHint('O')})'),
-                  ],
-                ),
+                icon: Icons.folder_open_rounded,
+                label: '打开文件',
               ),
-              const PopupMenuItem<_TopBarMenuAction>(
+              slatePopupMenuItem<_TopBarMenuAction>(
                 value: _TopBarMenuAction.exportDocument,
-                child: Row(
-                  children: <Widget>[
-                    Icon(Icons.file_download_outlined, size: 18),
-                    SizedBox(width: 10),
-                    Text('导出...'),
-                  ],
-                ),
+                icon: Icons.file_download_outlined,
+                label: '导出...',
               ),
               if (activeType == DocumentType.whiteboard) ...<PopupMenuEntry<
                   _TopBarMenuAction>>[
-                const PopupMenuItem<_TopBarMenuAction>(
-                  value: _TopBarMenuAction.importLibrary,
-                  child: Row(
-                    children: <Widget>[
-                      Icon(Icons.library_add_outlined, size: 18),
-                      SizedBox(width: 10),
-                      Text('导入素材库'),
-                    ],
-                  ),
+                slatePopupMenuItem<_TopBarMenuAction>(
+                  value: _TopBarMenuAction.toggleLibrary,
+                  icon: workspace.isWhiteboardLibraryOpen
+                      ? Icons.widgets_rounded
+                      : Icons.widgets_outlined,
+                  label: workspace.isWhiteboardLibraryOpen
+                      ? '隐藏素材库'
+                      : '管理素材库',
                 ),
-                const PopupMenuItem<_TopBarMenuAction>(
+                slatePopupMenuItem<_TopBarMenuAction>(
+                  value: _TopBarMenuAction.importLibrary,
+                  icon: Icons.library_add_outlined,
+                  label: '导入素材库',
+                ),
+                slatePopupMenuItem<_TopBarMenuAction>(
                   value: _TopBarMenuAction.exportLibrary,
-                  child: Row(
-                    children: <Widget>[
-                      Icon(Icons.library_books_outlined, size: 18),
-                      SizedBox(width: 10),
-                      Text('导出素材库'),
-                    ],
-                  ),
+                  icon: Icons.library_books_outlined,
+                  label: '导出素材库',
                 ),
               ],
-              const PopupMenuDivider(),
-              const PopupMenuItem<_TopBarMenuAction>(
+              kSlateMenuDivider,
+              slatePopupMenuItem<_TopBarMenuAction>(
                 value: _TopBarMenuAction.presentation,
-                child: Row(
-                  children: <Widget>[
-                    Icon(Icons.slideshow_rounded, size: 18),
-                    SizedBox(width: 10),
-                    Text('演示模式'),
-                  ],
-                ),
+                icon: Icons.slideshow_rounded,
+                label: '演示模式',
               ),
-              PopupMenuItem<_TopBarMenuAction>(
+              slatePopupMenuItem<_TopBarMenuAction>(
                 value: _TopBarMenuAction.toggleTheme,
-                child: Row(
-                  children: <Widget>[
-                    Icon(
-                      isDark
-                          ? Icons.light_mode_rounded
-                          : Icons.dark_mode_rounded,
-                      size: 18,
-                    ),
-                    const SizedBox(width: 10),
-                    Text(isDark ? '切换浅色模式' : '切换深色模式'),
-                  ],
-                ),
+                icon: isDark
+                    ? Icons.light_mode_rounded
+                    : Icons.dark_mode_rounded,
+                label: isDark ? '切换浅色模式' : '切换深色模式',
               ),
-              PopupMenuItem<_TopBarMenuAction>(
+              slatePopupMenuItem<_TopBarMenuAction>(
                 value: _TopBarMenuAction.shortcuts,
-                child: Row(
-                  children: <Widget>[
-                    const Icon(Icons.keyboard_outlined, size: 18),
-                    const SizedBox(width: 10),
-                    Text('快捷键 (${PlatformUtils.shortcutHint('/')})'),
-                  ],
-                ),
+                icon: Icons.keyboard_outlined,
+                label: '快捷键',
               ),
-              PopupMenuItem<_TopBarMenuAction>(
+              slatePopupMenuItem<_TopBarMenuAction>(
                 value: _TopBarMenuAction.settings,
-                child: Row(
-                  children: <Widget>[
-                    const Icon(Icons.settings_outlined, size: 18),
-                    const SizedBox(width: 10),
-                    Text('设置 (${PlatformUtils.shortcutHint(',')})'),
-                  ],
-                ),
+                icon: Icons.settings_outlined,
+                label: '设置',
               ),
             ],
           ),
@@ -252,6 +218,8 @@ class SlateTopBar extends StatelessWidget {
           ],
         ],
       ),
+          ),
+        ],
       ),
     );
   }

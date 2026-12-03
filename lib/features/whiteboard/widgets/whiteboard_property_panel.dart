@@ -12,6 +12,7 @@ import '../../../core/theme/slate_tokens.dart';
 import '../../../core/utils/platform_utils.dart';
 import '../../../core/widgets/m3e_connected_button_group.dart';
 import '../slate_markdraw_controller.dart';
+import 'whiteboard_group_icons.dart';
 
 /// Native Chinese M3E floating property panel for the whiteboard canvas.
 /// Replaces `markdraw`'s hardcoded English `PropertyPanel` with full feature
@@ -237,36 +238,37 @@ class WhiteboardPropertyPanel extends StatelessWidget {
       alpha: isDark ? 0.42 : 0.65,
     );
 
-    return TextFieldTapRegion(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 236),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: panelRadius,
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                color: colorScheme.shadow.withValues(
-                  alpha: isDark ? 0.34 : 0.10,
+    return RepaintBoundary(
+      child: TextFieldTapRegion(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 236),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: panelRadius,
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: colorScheme.shadow.withValues(
+                    alpha: isDark ? 0.34 : 0.10,
+                  ),
+                  blurRadius: 16,
+                  offset: Offset.zero,
+                  blurStyle: BlurStyle.outer,
                 ),
-                blurRadius: 16,
-                offset: Offset.zero,
-                blurStyle: BlurStyle.outer,
-              ),
-              BoxShadow(
-                color: colorScheme.shadow.withValues(
-                  alpha: isDark ? 0.16 : 0.05,
+                BoxShadow(
+                  color: colorScheme.shadow.withValues(
+                    alpha: isDark ? 0.16 : 0.05,
+                  ),
+                  blurRadius: 4,
+                  offset: Offset.zero,
+                  blurStyle: BlurStyle.outer,
                 ),
-                blurRadius: 4,
-                offset: Offset.zero,
-                blurStyle: BlurStyle.outer,
-              ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: panelRadius,
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-              child: DecoratedBox(
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: panelRadius,
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                child: DecoratedBox(
                 decoration: BoxDecoration(
                   color: panelFill,
                   borderRadius: panelRadius,
@@ -336,6 +338,7 @@ class WhiteboardPropertyPanel extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -1232,13 +1235,13 @@ class WhiteboardPropertyPanel extends StatelessWidget {
           _PanelActionChip(
             tooltip: '编组 ($mod+G)',
             onTap: controller.groupSelected,
-            child: const Icon(Icons.group_work_rounded, size: 17),
+            child: const WhiteboardGroupIcon(size: 17),
           ),
         if (hasGroup)
           _PanelActionChip(
             tooltip: '取消编组 ($mod+⇧+G)',
             onTap: controller.ungroupSelected,
-            child: const Icon(Icons.group_work_outlined, size: 17),
+            child: const WhiteboardUngroupIcon(size: 17),
           ),
         if (isSingle)
           _PanelActionChip(
