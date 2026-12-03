@@ -11,11 +11,25 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   private let trafficLightLeading: CGFloat = 18.0
   private let trafficLightSpacing: CGFloat = 20.0
 
+  private let defaultWindowSize = NSSize(width: 1360.0, height: 860.0)
+  private let minWindowSize = NSSize(width: 900.0, height: 600.0)
+
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
-    let windowFrame = self.frame
     self.contentViewController = flutterViewController
-    self.setFrame(windowFrame, display: true)
+    self.minSize = minWindowSize
+
+    let targetSize: NSSize
+    if let visibleFrame = (self.screen ?? NSScreen.main)?.visibleFrame {
+      targetSize = NSSize(
+        width: min(defaultWindowSize.width, floor(visibleFrame.width * 0.9)),
+        height: min(defaultWindowSize.height, floor(visibleFrame.height * 0.9))
+      )
+    } else {
+      targetSize = defaultWindowSize
+    }
+    self.setContentSize(targetSize)
+    self.center()
     self.delegate = self
 
     // Full-size content view without a system titlebar so the two-column
