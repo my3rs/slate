@@ -61,6 +61,10 @@ remote_cache/
 *.dmg
 *.msix
 
+# Local Makefile backups (e.g. remote Windows build script)
+Makefile.*.bak
+Makefile.bak
+
 # Symbolication related
 app.*.symbols
 

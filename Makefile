@@ -16,10 +16,6 @@ BINARY_NAME := slate
 VERSION     := $(shell sed -n 's/^version:[[:space:]]*\([^+[:space:]]*\).*/\1/p' pubspec.yaml)
 DIST_DIR    := dist
 
-WIN_REMOTE_HOST ?= seahi@win10pve.tailnet.internal
-WIN_REMOTE_DIR  ?= C:/Workspace/Slate
-WIN_REMOTE_BASH ?= C:/Program Files/Git/bin/bash.exe
-
 UNAME_S     := $(shell uname -s 2>/dev/null || echo Windows)
 UNAME_M     := $(shell uname -m 2>/dev/null || echo x86_64)
 
@@ -98,21 +94,9 @@ endif
 # -----------------------------------------------------------------------------
 windows:
 ifneq (,$(filter $(UNAME_S),Darwin Linux))
-	@echo "==> [1/4] Packing source & syncing to $(WIN_REMOTE_HOST):$(WIN_REMOTE_DIR)..."
-	@mkdir -p "$(DIST_DIR)"
-	@rm -f "$(DIST_DIR)/.src_sync.tar.gz" "$(WIN_ZIP_OUT)"
-	@COPYFILE_DISABLE=1 tar --no-xattrs --exclude='./build' --exclude='./.dart_tool' --exclude='./dist' --exclude='./.git' --exclude='./macos/Pods' --exclude='./macos/Flutter/ephemeral' --exclude='./windows/flutter/ephemeral' --exclude='./linux/flutter/ephemeral' --exclude='*/.DS_Store' -czf "$(DIST_DIR)/.src_sync.tar.gz" .
-	@scp -q "$(DIST_DIR)/.src_sync.tar.gz" "$(WIN_REMOTE_HOST):C:/Temp/slate_src.tar.gz"
-	@rm -f "$(DIST_DIR)/.src_sync.tar.gz"
-	@echo "==> [2/4] Extracting source on Windows (keeping build cache)..."
-	@ssh "$(WIN_REMOTE_HOST)" "\"$(WIN_REMOTE_BASH)\" -lc \"mkdir -p '$(WIN_REMOTE_DIR)' && cd '$(WIN_REMOTE_DIR)' && rm -rf lib test windows packages && tar -xzf /c/Temp/slate_src.tar.gz && rm -f /c/Temp/slate_src.tar.gz\""
-	@echo "==> [3/4] Running 'make windows' on $(WIN_REMOTE_HOST)..."
-	@ssh "$(WIN_REMOTE_HOST)" "\"$(WIN_REMOTE_BASH)\" -lc \"cd '$(WIN_REMOTE_DIR)' && make windows VERSION=$(VERSION)\""
-	@echo "==> [4/4] Copying $(WIN_ZIP_OUT) back to local $(DIST_DIR)/..."
-	@scp -q "$(WIN_REMOTE_HOST):$(WIN_REMOTE_DIR)/$(WIN_ZIP_OUT)" "$(WIN_ZIP_OUT)"
-	@echo "Done:"
-	@echo "  ZIP: $(WIN_ZIP_OUT)"
-else
+	@echo "Error: 'make windows' must be executed on Windows."
+	@exit 1
+endif
 	@echo "==> [1/3] Fetching dependencies & building Windows x86_64 release..."
 	@flutter pub get
 	@flutter build windows --release
@@ -126,7 +110,6 @@ else
 	@echo "Done:"
 	@echo "  DIR: $(WIN_STAGE_DIR)"
 	@echo "  ZIP: $(WIN_ZIP_OUT)"
-endif
 
 analyze:
 	@flutter analyze
