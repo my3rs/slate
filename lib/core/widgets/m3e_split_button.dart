@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/slate_motion.dart';
+import 'slate_menu.dart';
 
 /// Pure Flutter native Material 3 Expressive (M3E) Split Button:
 /// - Two adjacent tonal halves separated by a 2dp gap (outer pill radius, inner 4dp radius)
@@ -150,8 +151,7 @@ class _M3ESplitButtonState<T> extends State<M3ESplitButton<T>> {
                         Icon(
                           widget.icon,
                           size: 15,
-                          color:
-                              widget.emphasized ? baseFg : colorScheme.primary,
+                          color: baseFg,
                         ),
                         const SizedBox(width: 5),
                         Text(
@@ -211,8 +211,10 @@ class _M3ESplitButtonState<T> extends State<M3ESplitButton<T>> {
                 },
                 itemBuilder: widget.itemBuilder,
                 padding: EdgeInsets.zero,
+                menuPadding: kSlateMenuPadding,
+                constraints: kSlateMenuConstraints,
                 position: PopupMenuPosition.under,
-                offset: const Offset(0, 6),
+                offset: const Offset(0, 4),
                 child: SizedBox.expand(
                   child: Center(
                     child: AnimatedRotation(

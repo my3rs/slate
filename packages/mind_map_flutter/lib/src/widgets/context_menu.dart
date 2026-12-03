@@ -65,17 +65,17 @@ class ContextMenuPopup extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     // Calculate menu size to ensure it fits on screen
-    const double menuWidth = 220.0;
+    const double menuWidth = 184.0;
     final screenSize = MediaQuery.of(context).size;
 
     // Adjust position to keep menu on screen
     double left = position.dx;
     double top = position.dy;
 
-    // Estimate menu height (each item is ~48px, dividers are ~1px)
+    // Estimate menu height (each item is ~30px, dividers are ~9px, padding 8px)
     final estimatedHeight = items.fold<double>(
-      0.0,
-      (sum, item) => sum + 48.0 + (item.showDivider ? 1.0 : 0.0),
+      8.0,
+      (sum, item) => sum + 30.0 + (item.showDivider ? 9.0 : 0.0),
     );
 
     // Adjust horizontal position if menu would go off screen
@@ -108,13 +108,15 @@ class ContextMenuPopup extends StatelessWidget {
           left: left,
           top: top,
           child: Material(
-            elevation: 8,
-            borderRadius: BorderRadius.circular(4),
+            elevation: 3,
+            borderRadius: BorderRadius.circular(10),
             color: backgroundColor,
+            clipBehavior: Clip.antiAlias,
             child: Container(
               width: menuWidth,
+              padding: const EdgeInsets.symmetric(vertical: 4),
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: dividerColor, width: 1),
               ),
               child: Column(
@@ -149,7 +151,7 @@ class ContextMenuPopup extends StatelessWidget {
 
       // Add divider if requested
       if (item.showDivider && i < items.length - 1) {
-        widgets.add(Divider(height: 1, thickness: 1, color: dividerColor));
+        widgets.add(Divider(height: 9, thickness: 1, color: dividerColor));
       }
     }
 
@@ -204,7 +206,8 @@ class _ContextMenuItemWidgetState extends State<_ContextMenuItemWidget> {
               }
             : null,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           color: _isHovered ? widget.hoverColor : Colors.transparent,
           child: Row(
             children: [
@@ -212,18 +215,20 @@ class _ContextMenuItemWidgetState extends State<_ContextMenuItemWidget> {
               if (widget.item.icon != null) ...[
                 Icon(
                   widget.item.icon,
-                  size: 20,
+                  size: 15,
                   color: widget.iconColor.withValues(alpha: opacity),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 8),
               ],
 
               // Label
               Expanded(
                 child: Text(
                   widget.item.label,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 14,
+                    fontSize: 13,
+                    height: 1.2,
                     color: widget.textColor.withValues(alpha: opacity),
                   ),
                 ),

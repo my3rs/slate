@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/slate_menu.dart';
 import 'slate_tokens.dart';
 
 /// Material 3 Expressive (M3E) Tech Blue theme builder for Slate.
@@ -87,17 +88,21 @@ abstract final class SlateTheme {
     surfaceTint: Colors.transparent,
   );
 
-  static ThemeData light() => _build(
-        Brightness.light,
-        _lightColorScheme,
-        SlateDesignTokens.light,
-      );
+  static final ThemeData _lightTheme = _build(
+    Brightness.light,
+    _lightColorScheme,
+    SlateDesignTokens.light,
+  );
 
-  static ThemeData dark() => _build(
-        Brightness.dark,
-        _darkColorScheme,
-        SlateDesignTokens.dark,
-      );
+  static final ThemeData _darkTheme = _build(
+    Brightness.dark,
+    _darkColorScheme,
+    SlateDesignTokens.dark,
+  );
+
+  static ThemeData light() => _lightTheme;
+
+  static ThemeData dark() => _darkTheme;
 
   static ThemeData _build(
     Brightness brightness,
@@ -154,10 +159,27 @@ abstract final class SlateTheme {
       popupMenuTheme: PopupMenuThemeData(
         color: tokens.floatingSurface,
         surfaceTintColor: Colors.transparent,
-        elevation: 4,
+        elevation: 3,
         shadowColor: colorScheme.shadow.withValues(alpha: isDark ? 0.36 : 0.12),
+        menuPadding: kSlateMenuPadding,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: tokens.subtleOutline, width: 1),
+        ),
+        labelTextStyle: WidgetStateProperty.resolveWith<TextStyle?>((states) {
+          final isDisabled = states.contains(WidgetState.disabled);
+          return textTheme.bodySmall?.copyWith(
+            fontSize: kSlateMenuFontSize,
+            height: 1.2,
+            color: isDisabled
+                ? colorScheme.onSurface.withValues(alpha: 0.38)
+                : colorScheme.onSurface,
+          );
+        }),
+        textStyle: textTheme.bodySmall?.copyWith(
+          fontSize: kSlateMenuFontSize,
+          height: 1.2,
+          color: colorScheme.onSurface,
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(

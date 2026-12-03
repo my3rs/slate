@@ -369,9 +369,14 @@ class _SlateShellState extends State<SlateShell> {
       await _handleExportDocument(context);
       return;
     }
+    if (action == SlateExportAction.toggleLibrary) {
+      workspace.toggleWhiteboardLibrary();
+      return;
+    }
     try {
       final String? msg = switch (action) {
         SlateExportAction.exportDocument => null,
+        SlateExportAction.toggleLibrary => null,
         SlateExportAction.importLibrary =>
           await workspace.importWhiteboardLibrary(),
         SlateExportAction.exportLibrary =>
@@ -383,6 +388,26 @@ class _SlateShellState extends State<SlateShell> {
     } catch (e) {
       if (context.mounted) {
         _showFeedback(context, '操作失败：$e', isError: true);
+      }
+    }
+  }
+
+  Future<void> _handleExportLibraryItems(
+    BuildContext context,
+    Set<String> itemIds, {
+    String? suggestedName,
+  }) async {
+    try {
+      final msg = await workspace.exportWhiteboardLibrary(
+        itemIds: itemIds,
+        suggestedName: suggestedName,
+      );
+      if (msg != null && context.mounted) {
+        _showFeedback(context, msg);
+      }
+    } catch (e) {
+      if (context.mounted) {
+        _showFeedback(context, '导出素材失败：$e', isError: true);
       }
     }
   }
@@ -654,20 +679,26 @@ class _SlateShellState extends State<SlateShell> {
                             child: Stack(
                               children: <Widget>[
                                 Positioned.fill(
-                                  child: SlateSidebar(
-                                    workspace: workspace,
-                                    showTrafficLightHeader: hasMacTrafficLights,
-                                    onOpenFilePath: (path) =>
-                                        _handleOpenFilePath(context, path),
-                                    onOpenRemoteEntry: (entry) =>
-                                        _handleOpenRemoteEntry(context, entry),
-                                    onSyncPendingRemote: () =>
-                                        _handleSyncPendingRemote(context),
-                                    onOpenSettings: () =>
-                                        SlateSettingsDialog.show(
-                                      context,
+                                  child: RepaintBoundary(
+                                    child: SlateSidebar(
                                       workspace: workspace,
-                                      initialSection: SettingsSection.storage,
+                                      showTrafficLightHeader:
+                                          hasMacTrafficLights,
+                                      onOpenFilePath: (path) =>
+                                          _handleOpenFilePath(context, path),
+                                      onOpenRemoteEntry: (entry) =>
+                                          _handleOpenRemoteEntry(
+                                        context,
+                                        entry,
+                                      ),
+                                      onSyncPendingRemote: () =>
+                                          _handleSyncPendingRemote(context),
+                                      onOpenSettings: () =>
+                                          SlateSettingsDialog.show(
+                                        context,
+                                        workspace: workspace,
+                                        initialSection: SettingsSection.storage,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -720,46 +751,60 @@ class _SlateShellState extends State<SlateShell> {
                       child: Stack(
                         children: <Widget>[
                           Positioned.fill(
-                            child: IndexedStack(
-                              index: workspace.activeIndex,
-                              children: workspace.tabs.map((tab) {
-                                return switch (tab.type) {
-                                  DocumentType.whiteboard => WhiteboardView(
-                                      key: ValueKey<String>(tab.id),
-                                      document: tab,
-                                      workspace: workspace,
-                                      onOpen: () => _handleOpen(context),
-                                      onSave: () => _handleSave(context),
-                                      onSaveAs: () => _handleSave(
-                                        context,
-                                        saveAs: true,
-                                      ),
-                                      onExportPng: () => _handleExportDocument(
-                                        context,
-                                        initialFormat: SlateExportFormat.png,
-                                      ),
-                                      onExportSvg: () => _handleExportDocument(
-                                        context,
-                                        initialFormat: SlateExportFormat.svg,
-                                      ),
-                                      onImportLibrary: () =>
-                                          _handleExportAction(
-                                        context,
-                                        SlateExportAction.importLibrary,
-                                      ),
-                                      onExportLibrary: () =>
-                                          _handleExportAction(
-                                        context,
-                                        SlateExportAction.exportLibrary,
-                                      ),
-                                    ),
-                                  DocumentType.mindmap => MindMapView(
-                                      key: ValueKey<String>(tab.id),
-                                      document: tab,
-                                      workspace: workspace,
-                                    ),
-                                };
-                              }).toList(growable: false),
+                            child: RepaintBoundary(
+                              child: IndexedStack(
+                                index: workspace.activeIndex,
+                                children: workspace.tabs.map((tab) {
+                                  return RepaintBoundary(
+                                    key: ValueKey<String>(tab.id),
+                                    child: switch (tab.type) {
+                                      DocumentType.whiteboard => WhiteboardView(
+                                          document: tab,
+                                          workspace: workspace,
+                                          onOpen: () => _handleOpen(context),
+                                          onSave: () => _handleSave(context),
+                                          onSaveAs: () => _handleSave(
+                                            context,
+                                            saveAs: true,
+                                          ),
+                                          onExportPng: () =>
+                                              _handleExportDocument(
+                                            context,
+                                            initialFormat: SlateExportFormat.png,
+                                          ),
+                                          onExportSvg: () =>
+                                              _handleExportDocument(
+                                            context,
+                                            initialFormat: SlateExportFormat.svg,
+                                          ),
+                                          onImportLibrary: () =>
+                                              _handleExportAction(
+                                            context,
+                                            SlateExportAction.importLibrary,
+                                          ),
+                                          onExportLibrary: () =>
+                                              _handleExportAction(
+                                            context,
+                                            SlateExportAction.exportLibrary,
+                                          ),
+                                          onExportLibraryItems: (
+                                            itemIds, {
+                                            suggestedName,
+                                          }) =>
+                                              _handleExportLibraryItems(
+                                            context,
+                                            itemIds,
+                                            suggestedName: suggestedName,
+                                          ),
+                                        ),
+                                      DocumentType.mindmap => MindMapView(
+                                          document: tab,
+                                          workspace: workspace,
+                                        ),
+                                    },
+                                  );
+                                }).toList(growable: false),
+                              ),
                             ),
                           ),
 
@@ -768,37 +813,40 @@ class _SlateShellState extends State<SlateShell> {
                             top: 0,
                             left: 0,
                             right: 0,
-                            child: AnimatedSlide(
-                              offset: isPresentation
-                                  ? const Offset(0, -1)
-                                  : Offset.zero,
-                              duration: SlateMotion.resolveDuration(
-                                context,
-                                duration: SlateMotion.panelDuration,
-                              ),
-                              curve: SlateMotion.spatialDefaultCurve,
-                              child: IgnorePointer(
-                                ignoring: isPresentation,
-                                child: SlateTopBar(
-                                  workspace: workspace,
-                                  leadingInset: topBarLeadingInset,
-                                  showWindowsCaptionButtons:
-                                      showWindowsCaptions,
-                                  isWindowMaximized: windowService.isMaximized,
-                                  onOpen: () => _handleOpen(context),
-                                  onSave: () => _handleSave(context),
-                                  onSaveAs: () =>
-                                      _handleSave(context, saveAs: true),
-                                  onRequestCloseTab: (index) =>
-                                      _handleRequestCloseTab(context, index),
-                                  onExportAction: (action) =>
-                                      _handleExportAction(context, action),
-                                  onShowShortcutsHelp: () =>
-                                      ShortcutsHelpDialog.show(context),
-                                  onOpenSettings: () =>
-                                      SlateSettingsDialog.show(
-                                    context,
+                            child: RepaintBoundary(
+                              child: AnimatedSlide(
+                                offset: isPresentation
+                                    ? const Offset(0, -1)
+                                    : Offset.zero,
+                                duration: SlateMotion.resolveDuration(
+                                  context,
+                                  duration: SlateMotion.panelDuration,
+                                ),
+                                curve: SlateMotion.spatialDefaultCurve,
+                                child: IgnorePointer(
+                                  ignoring: isPresentation,
+                                  child: SlateTopBar(
                                     workspace: workspace,
+                                    leadingInset: topBarLeadingInset,
+                                    showWindowsCaptionButtons:
+                                        showWindowsCaptions,
+                                    isWindowMaximized:
+                                        windowService.isMaximized,
+                                    onOpen: () => _handleOpen(context),
+                                    onSave: () => _handleSave(context),
+                                    onSaveAs: () =>
+                                        _handleSave(context, saveAs: true),
+                                    onRequestCloseTab: (index) =>
+                                        _handleRequestCloseTab(context, index),
+                                    onExportAction: (action) =>
+                                        _handleExportAction(context, action),
+                                    onShowShortcutsHelp: () =>
+                                        ShortcutsHelpDialog.show(context),
+                                    onOpenSettings: () =>
+                                        SlateSettingsDialog.show(
+                                      context,
+                                      workspace: workspace,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -963,12 +1011,14 @@ class _SlateShellState extends State<SlateShell> {
                           curve: SlateMotion.spatialDefaultCurve,
                           child: IgnorePointer(
                             ignoring: isPresentation,
-                            child: _SidebarToggleButton(
-                              key: const ValueKey<String>(
-                                'sidebar_toggle_button',
+                            child: RepaintBoundary(
+                              child: _SidebarToggleButton(
+                                key: const ValueKey<String>(
+                                  'sidebar_toggle_button',
+                                ),
+                                isOpen: showSidebar,
+                                onPressed: workspace.toggleSidebar,
                               ),
-                              isOpen: showSidebar,
-                              onPressed: workspace.toggleSidebar,
                             ),
                           ),
                         ),
@@ -1020,51 +1070,57 @@ class _SidebarToggleButtonState extends State<_SidebarToggleButton> {
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _isHovered = true),
         onExit: (_) => setState(() => _isHovered = false),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: widget.onPressed,
+        child: AnimatedContainer(
+          duration: SlateMotion.resolveDuration(
+            context,
+            duration: SlateMotion.fastDuration,
+          ),
+          curve: SlateMotion.effectsCurve,
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            color: floating
+                ? (_isHovered
+                    ? colorScheme.surfaceContainerHigh
+                    : colorScheme.surfaceContainer)
+                : (_isHovered
+                    ? colorScheme.surfaceContainerHigh
+                    : colorScheme.surfaceContainerHigh.withValues(alpha: 0)),
             borderRadius: BorderRadius.circular(radius),
-            child: AnimatedContainer(
-              duration: SlateMotion.resolveDuration(
-                context,
-                duration: SlateMotion.fastDuration,
-              ),
-              curve: SlateMotion.effectsCurve,
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: floating
-                    ? (_isHovered
-                        ? colorScheme.surfaceContainerHigh
-                        : colorScheme.surfaceContainer)
-                    : (_isHovered
-                        ? colorScheme.surfaceContainerHigh
-                        : Colors.transparent),
-                borderRadius: BorderRadius.circular(radius),
-                boxShadow: floating
-                    ? <BoxShadow>[
-                        BoxShadow(
-                          color: colorScheme.shadow.withValues(
-                            alpha: isDark ? 0.28 : 0.08,
-                          ),
-                          blurRadius: 8,
-                          offset: const Offset(0, 2),
-                        ),
-                      ]
-                    : const <BoxShadow>[],
-              ),
-              alignment: Alignment.center,
-              child: Transform.flip(
-                flipX: true,
-                child: Icon(
-                  widget.isOpen
-                      ? Icons.view_sidebar_rounded
-                      : Icons.view_sidebar_outlined,
-                  size: 18,
-                  color: _isHovered
-                      ? colorScheme.primary
-                      : colorScheme.onSurfaceVariant,
+            boxShadow: floating
+                ? <BoxShadow>[
+                    BoxShadow(
+                      color: colorScheme.shadow.withValues(
+                        alpha: isDark ? 0.28 : 0.08,
+                      ),
+                      blurRadius: 8,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : const <BoxShadow>[],
+          ),
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              onTap: widget.onPressed,
+              borderRadius: BorderRadius.circular(radius),
+              splashFactory: NoSplash.splashFactory,
+              splashColor: Colors.transparent,
+              hoverColor: Colors.transparent,
+              highlightColor: Colors.transparent,
+              focusColor: Colors.transparent,
+              child: Center(
+                child: Transform.flip(
+                  flipX: true,
+                  child: Icon(
+                    widget.isOpen
+                        ? Icons.view_sidebar_rounded
+                        : Icons.view_sidebar_outlined,
+                    size: 18,
+                    color: _isHovered
+                        ? colorScheme.primary
+                        : colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ),
             ),
@@ -1130,7 +1186,7 @@ class _SidebarResizeHandleState extends State<_SidebarResizeHandle> {
                 ? colorScheme.primary
                 : (_isHovered
                     ? colorScheme.primary.withValues(alpha: 0.55)
-                    : Colors.transparent),
+                    : colorScheme.primary.withValues(alpha: 0)),
           ),
         ),
       ),

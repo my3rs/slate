@@ -212,10 +212,52 @@ void main() {
         expect(controller.zoomPanManager.scale, 2.0);
       });
 
-      // Note: Animation tests with non-zero duration are skipped because
-      // they require proper async handling and would continue after test completion.
-      // The animation functionality is validated through manual testing and
-      // integration tests.
+      test('centerView with scale resets zoom and centers immediately', () {
+        controller.setZoom(2.0, duration: Duration.zero);
+        controller.zoomPanManager.setTranslation(const Offset(-250, 180));
+
+        controller.centerView(scale: 1.0, duration: Duration.zero);
+
+        expect(controller.zoomPanManager.scale, 1.0);
+        final expected = expectedMapCenterTranslation(
+          controller,
+          const Size(800, 600),
+        );
+        expect(controller.zoomPanManager.translation.dx, expected.dx);
+        expect(controller.zoomPanManager.translation.dy, expected.dy);
+      });
+
+      test('animated setZoom preserves viewport center instead of shifting to origin', () async {
+        controller.centerView(duration: Duration.zero);
+        final centeredTranslation = controller.zoomPanManager.translation;
+
+        controller.setZoom(1.0, duration: const Duration(milliseconds: 40));
+        await Future<void>.delayed(const Duration(milliseconds: 90));
+
+        expect(controller.zoomPanManager.scale, closeTo(1.0, 1e-6));
+        expect(
+          controller.zoomPanManager.translation.dx,
+          closeTo(centeredTranslation.dx, 1e-3),
+        );
+        expect(
+          controller.zoomPanManager.translation.dy,
+          closeTo(centeredTranslation.dy, 1e-3),
+        );
+      });
+
+      test('immediate centerView cancels an in-flight animated setZoom', () async {
+        controller.setZoom(1.0, duration: const Duration(milliseconds: 60));
+        controller.centerView(duration: Duration.zero);
+        final expected = expectedMapCenterTranslation(
+          controller,
+          const Size(800, 600),
+        );
+
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+
+        expect(controller.zoomPanManager.translation.dx, expected.dx);
+        expect(controller.zoomPanManager.translation.dy, expected.dy);
+      });
     });
 
     group('Integration with ZoomPanManager', () {

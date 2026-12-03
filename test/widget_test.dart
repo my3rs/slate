@@ -7,9 +7,12 @@ import 'package:slate/app/slate_shell.dart';
 import 'package:slate/core/models/document_type.dart';
 import 'package:slate/core/theme/slate_theme.dart';
 import 'package:slate/core/theme/slate_tokens.dart';
+import 'package:slate/core/widgets/canvas_floating_bar.dart';
 import 'package:slate/core/widgets/m3e_connected_button_group.dart';
 import 'package:slate/core/widgets/m3e_split_button.dart';
 import 'package:slate/data/storage/local_file_repository.dart';
+import 'package:slate/features/mindmap/widgets/mindmap_floating_toolbar.dart';
+import 'package:slate/features/whiteboard/widgets/whiteboard_floating_toolbar.dart';
 import 'package:slate/features/workspace/widgets/slate_settings_dialog.dart';
 import 'package:slate/features/workspace/widgets/slate_sidebar.dart';
 import 'package:slate/features/workspace/workspace_controller.dart';
@@ -499,6 +502,142 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.isSidebarOpen, isFalse);
       expect(tester.getRect(toggleFinder), toggleRectWhileOpen);
+    });
+  });
+
+  group('Bottom-right view toolbars zoom controls', () {
+    testWidgets(
+        'WhiteboardViewToolbar triggers zoom out, reset, zoom in and respects disabled bounds',
+        (tester) async {
+      var zoomOutCount = 0;
+      var zoomInCount = 0;
+      var resetCount = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: SlateTheme.light(),
+          home: Scaffold(
+            body: Center(
+              child: WhiteboardViewToolbar(
+                zoom: 1.25,
+                onZoomOut: () => zoomOutCount++,
+                onZoomIn: () => zoomInCount++,
+                onResetZoom: () => resetCount++,
+                onZoomToFit: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('125%'), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.remove_rounded));
+      await tester.tap(find.text('125%'));
+      await tester.tap(find.byIcon(Icons.add_rounded));
+      await tester.pump();
+
+      expect(zoomOutCount, 1);
+      expect(resetCount, 1);
+      expect(zoomInCount, 1);
+
+      // Disabled bounds (null callbacks)
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: SlateTheme.light(),
+          home: Scaffold(
+            body: Center(
+              child: WhiteboardViewToolbar(
+                zoom: 0.1,
+                onZoomOut: null,
+                onZoomIn: null,
+                onResetZoom: () => resetCount++,
+                onZoomToFit: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('10%'), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.remove_rounded));
+      await tester.tap(find.byIcon(Icons.add_rounded));
+      await tester.pump();
+      expect(zoomOutCount, 1);
+      expect(zoomInCount, 1);
+    });
+
+    testWidgets('MindMapViewToolbar renders zoom percentage and triggers zoom actions',
+        (tester) async {
+      var zoomOutCount = 0;
+      var zoomInCount = 0;
+      var resetCount = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: SlateTheme.light(),
+          home: Scaffold(
+            body: Center(
+              child: MindMapViewToolbar(
+                isFocusMode: false,
+                isReadOnly: false,
+                isStylePanelOpen: false,
+                zoom: 0.8,
+                onToggleStylePanel: () {},
+                onToggleFocusMode: () {},
+                onToggleReadOnly: () {},
+                onZoomOut: () => zoomOutCount++,
+                onZoomIn: () => zoomInCount++,
+                onResetZoom: () => resetCount++,
+                onCenterView: () {},
+                onFitToView: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('80%'), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.remove_rounded));
+      await tester.tap(find.text('80%'));
+      await tester.tap(find.byIcon(Icons.add_rounded));
+      await tester.pump();
+
+      expect(zoomOutCount, 1);
+      expect(resetCount, 1);
+      expect(zoomInCount, 1);
+    });
+
+    testWidgets(
+        'Bottom-right view toolbars match CanvasHistoryBar height inside CanvasBottomBarDock',
+        (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: SlateTheme.light(),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: CanvasBottomBarDock(
+                leading: CanvasHistoryBar(onUndo: () {}, onRedo: () {}),
+                trailing: WhiteboardViewToolbar(
+                  zoom: 1.0,
+                  onZoomOut: () {},
+                  onZoomIn: () {},
+                  onResetZoom: () {},
+                  onZoomToFit: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final historyHeight =
+          tester.getSize(find.byType(CanvasHistoryBar)).height;
+      final whiteboardToolbarHeight =
+          tester.getSize(find.byType(WhiteboardViewToolbar)).height;
+      expect(whiteboardToolbarHeight, historyHeight);
     });
   });
 }

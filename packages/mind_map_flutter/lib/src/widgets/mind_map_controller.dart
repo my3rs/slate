@@ -73,6 +73,8 @@ class MindMapController extends ChangeNotifier {
   Size? _viewportSize;
   bool _centerWhenReady = false;
   bool _didInitialViewportFit = false;
+  int _viewAnimationToken = 0;
+  bool _isDisposed = false;
   Map<String, ui.Image> _exportImageCache = const <String, ui.Image>{};
   final math.Random _branchColorRandom = math.Random();
 
@@ -1919,25 +1921,37 @@ class MindMapController extends ChangeNotifier {
   /// This method centers the viewport on the full mind map bounding box with
   /// smooth animation (not only the root node).
   ///
-  void centerView({Duration duration = const Duration(milliseconds: 300)}) {
+  void centerView({
+    Duration duration = const Duration(milliseconds: 300),
+    double? scale,
+  }) {
     if (_viewportSize == null) {
       // If viewport size is not set, just reset to origin
+      _viewAnimationToken++;
       _zoomPanManager.reset();
+      if (scale != null) {
+        _zoomPanManager.setZoom(scale);
+      }
       return;
     }
 
     // Center on full mind map visual bounds.
     final mapCenter = _getMindMapCenterInCanvas();
+    final targetScale = scale ?? _zoomPanManager.scale;
 
     if (duration.inMilliseconds > 0) {
       // Animate to center position
       _animateViewTransition(
         targetPosition: mapCenter,
-        targetScale: _zoomPanManager.scale,
+        targetScale: targetScale,
         duration: duration,
       );
     } else {
       // Immediate center without animation
+      _viewAnimationToken++;
+      if (scale != null) {
+        _zoomPanManager.setZoom(targetScale);
+      }
       _zoomPanManager.centerOn(mapCenter, _viewportSize!);
     }
   }
@@ -1945,6 +1959,7 @@ class MindMapController extends ChangeNotifier {
   /// Fit the full mind map into the viewport and center it.
   void fitToView({Duration duration = const Duration(milliseconds: 300)}) {
     if (_viewportSize == null) {
+      _viewAnimationToken++;
       _zoomPanManager.reset();
       return;
     }
@@ -1984,6 +1999,7 @@ class MindMapController extends ChangeNotifier {
         duration: duration,
       );
     } else {
+      _viewAnimationToken++;
       _zoomPanManager.setZoom(targetScale);
       _zoomPanManager.centerOn(bounds.center, viewport);
     }
@@ -2026,15 +2042,24 @@ class MindMapController extends ChangeNotifier {
     Duration duration = const Duration(milliseconds: 300),
   }) {
     if (duration.inMilliseconds > 0) {
-      // Animate zoom transition
+      if (_viewportSize == null) {
+        _viewAnimationToken++;
+        _zoomPanManager.setZoom(scale, focalPoint: focalPoint);
+        return;
+      }
+      final resolvedFocalPoint =
+          focalPoint ??
+          Offset(_viewportSize!.width / 2, _viewportSize!.height / 2);
+      // Animate zoom transition around the focal point (defaults to viewport center)
       _animateViewTransition(
-        targetPosition: _zoomPanManager.translation,
+        targetPosition: Offset.zero,
         targetScale: scale,
         duration: duration,
-        focalPoint: focalPoint,
+        focalPoint: resolvedFocalPoint,
       );
     } else {
       // Immediate zoom without animation
+      _viewAnimationToken++;
       _zoomPanManager.setZoom(scale, focalPoint: focalPoint);
     }
   }
@@ -2082,6 +2107,7 @@ class MindMapController extends ChangeNotifier {
     // Optionally center the view after layout change
     if (duration.inMilliseconds > 0) {
       Future.delayed(const Duration(milliseconds: 50), () {
+        if (_isDisposed) return;
         centerView(duration: duration);
       });
     }
@@ -2180,6 +2206,7 @@ class MindMapController extends ChangeNotifier {
         duration: duration,
       );
     } else {
+      _viewAnimationToken++;
       _zoomPanManager.centerOn(nodePosition, _viewportSize!);
     }
   }
@@ -2194,9 +2221,11 @@ class MindMapController extends ChangeNotifier {
     required Duration duration,
     Offset? focalPoint,
   }) {
-    if (_viewportSize == null) {
+    if (_viewportSize == null || _isDisposed) {
       return;
     }
+
+    final animationToken = ++_viewAnimationToken;
 
     // Get current state
     final startScale = _zoomPanManager.scale;
@@ -2238,6 +2267,10 @@ class MindMapController extends ChangeNotifier {
     final startTime = DateTime.now();
 
     void animate() {
+      if (_isDisposed || animationToken != _viewAnimationToken) {
+        return;
+      }
+
       final elapsed = DateTime.now().difference(startTime);
       final t = (elapsed.inMilliseconds / duration.inMilliseconds).clamp(
         0.0,
@@ -2246,10 +2279,8 @@ class MindMapController extends ChangeNotifier {
 
       if (t >= 1.0) {
         // Animation complete
-        _zoomPanManager.setZoom(clampedScale, focalPoint: focalPoint);
-        if (focalPoint == null) {
-          _zoomPanManager.setTranslation(targetTranslation);
-        }
+        _zoomPanManager.setZoom(clampedScale);
+        _zoomPanManager.setTranslation(targetTranslation);
         return;
       }
 
@@ -2881,6 +2912,8 @@ class MindMapController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _isDisposed = true;
+    _viewAnimationToken++;
     _selectionManager.dispose();
     _zoomPanManager.dispose();
     _eventStreamController.close();

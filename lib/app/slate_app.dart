@@ -29,13 +29,14 @@ class _SlateAppState extends State<SlateApp> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: _workspace,
-      builder: (context, _) {
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: _workspace.themeModeListenable,
+      child: SlateShell(workspace: _workspace),
+      builder: (context, themeMode, home) {
         return MaterialApp(
           title: 'Slate',
           debugShowCheckedModeBanner: false,
-          themeMode: _workspace.themeMode,
+          themeMode: themeMode,
           theme: SlateTheme.light(),
           darkTheme: SlateTheme.dark(),
           builder: (BuildContext context, Widget? child) {
@@ -43,7 +44,7 @@ class _SlateAppState extends State<SlateApp> {
             // ignore: deprecated_member_use
             return MaterialUiCompatibilityBridge(child: child!);
           },
-          home: SlateShell(workspace: _workspace),
+          home: home,
         );
       },
     );

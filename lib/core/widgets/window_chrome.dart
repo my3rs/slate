@@ -120,7 +120,9 @@ class _CaptionButtonState extends State<_CaptionButton> {
             duration: const Duration(milliseconds: 100),
             width: 44,
             height: kSlateTopBarHeight,
-            color: _hovered ? widget.hoverColor : Colors.transparent,
+            color: _hovered
+                ? widget.hoverColor
+                : widget.hoverColor.withValues(alpha: 0),
             alignment: Alignment.center,
             child: Icon(
               widget.icon,
