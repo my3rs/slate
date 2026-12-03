@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models/document_type.dart';
@@ -1020,6 +1022,108 @@ class _SidebarEmptyFolderRow extends StatelessWidget {
   }
 }
 
+class _SidebarFolderLeadingIndicator extends StatefulWidget {
+  const _SidebarFolderLeadingIndicator({
+    required this.isExpanded,
+    required this.isLoading,
+    required this.color,
+  });
+
+  final bool isExpanded;
+  final bool isLoading;
+  final Color color;
+
+  @override
+  State<_SidebarFolderLeadingIndicator> createState() =>
+      _SidebarFolderLeadingIndicatorState();
+}
+
+class _SidebarFolderLeadingIndicatorState
+    extends State<_SidebarFolderLeadingIndicator> {
+  static const Duration _loadingIndicatorDelay = Duration(milliseconds: 180);
+
+  Timer? _loadingTimer;
+  bool _showLoadingSpinner = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.isLoading) {
+      _scheduleLoadingSpinner();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _SidebarFolderLeadingIndicator oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isLoading != oldWidget.isLoading) {
+      if (widget.isLoading) {
+        _scheduleLoadingSpinner();
+      } else {
+        _loadingTimer?.cancel();
+        _loadingTimer = null;
+        _showLoadingSpinner = false;
+      }
+    }
+  }
+
+  void _scheduleLoadingSpinner() {
+    _loadingTimer?.cancel();
+    _loadingTimer = Timer(_loadingIndicatorDelay, () {
+      if (!mounted || !widget.isLoading) return;
+      setState(() => _showLoadingSpinner = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _loadingTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fadeDuration = SlateMotion.resolveDuration(
+      context,
+      duration: SlateMotion.fastDuration,
+    );
+
+    return SizedBox(
+      width: 16,
+      height: 16,
+      child: Stack(
+        alignment: Alignment.center,
+        children: <Widget>[
+          AnimatedOpacity(
+            opacity: _showLoadingSpinner ? 0.0 : 1.0,
+            duration: fadeDuration,
+            curve: SlateMotion.effectsCurve,
+            child: AnimatedRotation(
+              turns: widget.isExpanded ? 0.25 : 0.0,
+              duration: SlateMotion.resolveDuration(
+                context,
+                duration: SlateMotion.standardDuration,
+              ),
+              curve: SlateMotion.spatialCurve,
+              child: Icon(
+                Icons.keyboard_arrow_right_rounded,
+                size: 16,
+                color: widget.color,
+              ),
+            ),
+          ),
+          if (_showLoadingSpinner)
+            const SizedBox(
+              width: 11,
+              height: 11,
+              child: CircularProgressIndicator(strokeWidth: 1.6),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _SidebarFolderTile extends StatelessWidget {
   const _SidebarFolderTile({
     super.key,
@@ -1113,30 +1217,10 @@ class _SidebarFolderTile extends StatelessWidget {
               padding: EdgeInsets.fromLTRB(leftPadding, 7, 10, 7),
               child: Row(
                 children: <Widget>[
-                  SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: Center(
-                      child: isLoading
-                          ? const SizedBox(
-                              width: 11,
-                              height: 11,
-                              child: CircularProgressIndicator(strokeWidth: 1.6),
-                            )
-                          : AnimatedRotation(
-                              turns: isExpanded ? 0.25 : 0.0,
-                              duration: SlateMotion.resolveDuration(
-                                context,
-                                duration: SlateMotion.standardDuration,
-                              ),
-                              curve: SlateMotion.spatialCurve,
-                              child: Icon(
-                                Icons.keyboard_arrow_right_rounded,
-                                size: 16,
-                                color: colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                    ),
+                  _SidebarFolderLeadingIndicator(
+                    isExpanded: isExpanded,
+                    isLoading: isLoading,
+                    color: colorScheme.onSurfaceVariant,
                   ),
                   const SizedBox(width: 2),
                   AnimatedSwitcher(

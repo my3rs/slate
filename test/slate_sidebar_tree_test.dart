@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -10,9 +11,10 @@ import 'package:slate/features/workspace/widgets/slate_sidebar.dart';
 import 'package:slate/features/workspace/workspace_controller.dart';
 
 class _FakeLocalFileRepository extends LocalFileRepository {
-  _FakeLocalFileRepository(this.entriesByFolder);
+  _FakeLocalFileRepository(this.entriesByFolder, {this.listGate});
 
   final Map<String, List<WorkspaceFileEntry>> entriesByFolder;
+  final Future<void> Function(String folderPath)? listGate;
 
   @override
   Future<bool> directoryExists(String path) async =>
@@ -20,6 +22,9 @@ class _FakeLocalFileRepository extends LocalFileRepository {
 
   @override
   Future<List<WorkspaceFileEntry>> listWorkspaceFiles(String folderPath) async {
+    if (listGate != null) {
+      await listGate!(folderPath);
+    }
     return entriesByFolder[folderPath] ?? const <WorkspaceFileEntry>[];
   }
 
@@ -361,6 +366,117 @@ void main() {
         expect(controller.isLocalFolderExpanded(renamedDirPath), isTrue);
         expect(controller.activeTab?.filePath, movedFilePath);
         expect(controller.recentFilePaths, contains(movedFilePath));
+      },
+    );
+
+    testWidgets(
+      'keeps folder arrow mounted and animates smoothly without spinner flicker on fast expand',
+      (tester) async {
+        final now = DateTime(2026, 12, 2);
+        Completer<void>? expandGate;
+        final repo = _FakeLocalFileRepository(
+          <String, List<WorkspaceFileEntry>>{
+            '/root': <WorkspaceFileEntry>[
+              WorkspaceFileEntry(
+                path: '/root/第一章',
+                name: '第一章',
+                isDirectory: true,
+                modifiedAt: now,
+              ),
+            ],
+            '/root/第一章': <WorkspaceFileEntry>[
+              WorkspaceFileEntry(
+                path: '/root/第一章/课程导图.slate.mm.json',
+                name: '课程导图',
+                type: DocumentType.mindmap,
+                modifiedAt: now,
+              ),
+            ],
+          },
+          listGate: (folderPath) async {
+            final gate = expandGate;
+            if (folderPath == '/root/第一章' && gate != null) {
+              await gate.future;
+            }
+          },
+        );
+
+        final controller = WorkspaceController(
+          fileRepository: repo,
+          enableAutoSaveTimer: false,
+          loadPersistedState: false,
+        );
+        addTearDown(controller.dispose);
+        await controller.setWorkspaceFolderPath('/root');
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: SlateTheme.light(),
+            home: Scaffold(
+              body: SizedBox(
+                width: 260,
+                child: ListenableBuilder(
+                  listenable: controller,
+                  builder: (context, _) => SlateSidebar(
+                    workspace: controller,
+                    onOpenFilePath: (_) {},
+                    onOpenRemoteEntry: (_) {},
+                    onSyncPendingRemote: () {},
+                    onOpenSettings: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Fast expand: completes well before the 180ms spinner delay.
+        expandGate = Completer<void>();
+        await tester.tap(find.text('第一章'));
+        await tester.pump();
+
+        // While loading (< 180ms), spinner is not shown and arrow stays mounted.
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(find.byIcon(Icons.keyboard_arrow_right_rounded), findsOneWidget);
+
+        // Complete loading after 16ms and advance 32ms into the rotation animation.
+        expandGate.complete();
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+
+        await tester.pump(const Duration(milliseconds: 32));
+        final rotation = tester.widget<RotationTransition>(
+          find.ancestor(
+            of: find.byIcon(Icons.keyboard_arrow_right_rounded),
+            matching: find.byType(RotationTransition),
+          ),
+        );
+        // Smoothly animating between 0.0 and 0.25 (did not snap/jump directly to 0.25).
+        expect(rotation.turns.value, greaterThan(0.0));
+        expect(rotation.turns.value, lessThan(0.25));
+
+        await tester.pumpAndSettle();
+        expect(rotation.turns.value, closeTo(0.25, 0.001));
+        expect(find.text('课程导图'), findsOneWidget);
+
+        // Collapse, then test a slow load (> 180ms) shows the spinner after delay.
+        await tester.tap(find.text('第一章'));
+        await tester.pumpAndSettle();
+
+        expandGate = Completer<void>();
+        await tester.tap(find.text('第一章'));
+        await tester.pump();
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.byType(CircularProgressIndicator), findsOneWidget);
+        expect(find.byIcon(Icons.keyboard_arrow_right_rounded), findsOneWidget);
+
+        expandGate.complete();
+        await tester.pumpAndSettle();
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(find.text('课程导图'), findsOneWidget);
       },
     );
   });
