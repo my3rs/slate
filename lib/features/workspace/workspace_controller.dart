@@ -1423,16 +1423,22 @@ class WorkspaceController extends ChangeNotifier {
     final picked = await _fileRepository.pickAndReadLibraryFile();
     if (picked == null) return null;
 
-    final count = await _whiteboardLibrary.importFromContent(
+    final result = await _whiteboardLibrary.importFromContent(
       picked.content,
       picked.fileName,
     );
-    if (count == 0) {
+    if (result.importedCount == 0 && result.skippedCount == 0) {
       return '未在 ${picked.fileName} 中找到有效素材';
     }
     _isWhiteboardLibraryOpen = true;
     notifyListeners();
-    return '已导入 $count 个素材（${picked.fileName}）';
+    if (result.importedCount == 0) {
+      return '${picked.fileName} 中的 ${result.skippedCount} 个素材已存在，未重复导入';
+    }
+    if (result.skippedCount > 0) {
+      return '已导入 ${result.importedCount} 个素材至分组「${result.groupName}」（跳过 ${result.skippedCount} 个重复）';
+    }
+    return '已导入 ${result.importedCount} 个素材至分组「${result.groupName}」';
   }
 
   Future<String?> exportWhiteboardLibrary({

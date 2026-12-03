@@ -20,6 +20,12 @@ enum _LibraryCardAction {
   delete,
 }
 
+enum _LibraryGroupAction {
+  rename,
+  exportGroup,
+  deleteGroup,
+}
+
 /// Native Chinese M3E floating library management panel for the whiteboard.
 ///
 /// Replaces `markdraw`'s hardcoded English `LibraryPanel` with:
@@ -59,6 +65,7 @@ class WhiteboardLibraryPanel extends StatefulWidget {
 class _WhiteboardLibraryPanelState extends State<WhiteboardLibraryPanel> {
   final TextEditingController _searchController = TextEditingController();
   final Set<String> _selectedIds = <String>{};
+  final Set<String> _collapsedGroups = <String>{};
   String _searchQuery = '';
   bool _isSelectionMode = false;
 
@@ -260,6 +267,109 @@ class _WhiteboardLibraryPanelState extends State<WhiteboardLibraryPanel> {
     }
   }
 
+  void _toggleGroupCollapsed(String groupName) {
+    setState(() {
+      if (_collapsedGroups.contains(groupName)) {
+        _collapsedGroups.remove(groupName);
+      } else {
+        _collapsedGroups.add(groupName);
+      }
+    });
+  }
+
+  void _toggleSelectGroup(WhiteboardLibraryGroup group) {
+    final groupIds = group.items.map((item) => item.id).toSet();
+    final allSelected =
+        groupIds.isNotEmpty && groupIds.every((id) => _selectedIds.contains(id));
+    setState(() {
+      if (allSelected) {
+        _selectedIds.removeAll(groupIds);
+      } else {
+        _selectedIds.addAll(groupIds);
+      }
+    });
+  }
+
+  Future<void> _renameGroup(String oldName) async {
+    final nextName = await SlateTextPromptDialog.show(
+      context,
+      title: '重命名分组',
+      confirmLabel: '确定',
+      labelText: '分组名称',
+      initialValue: oldName,
+      selectAllOnOpen: true,
+    );
+    if (!mounted || nextName == null) return;
+    final trimmed = nextName.trim();
+    if (trimmed.isEmpty) {
+      SlateToast.show(context, '分组名称不能为空', isError: true);
+      return;
+    }
+    final wasCollapsed = _collapsedGroups.contains(oldName);
+    final changed = await widget.store.renameGroup(oldName, trimmed);
+    if (!mounted || !changed) return;
+    if (wasCollapsed) {
+      setState(() {
+        _collapsedGroups.remove(oldName);
+        _collapsedGroups.add(trimmed);
+      });
+    }
+    SlateToast.show(context, '已重命名分组为「$trimmed」');
+  }
+
+  Future<void> _deleteGroup(WhiteboardLibraryGroup group) async {
+    final count = group.items.length;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        final colorScheme = Theme.of(dialogContext).colorScheme;
+        return AlertDialog(
+          title: const Text('删除素材分组'),
+          content: Text('确定要删除分组「${group.name}」及其中的 $count 个素材吗？此操作无法撤销。'),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: colorScheme.error,
+                foregroundColor: colorScheme.onError,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('删除'),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted || confirmed != true) return;
+    final removed = await widget.store.removeGroup(group.name);
+    if (mounted) {
+      _collapsedGroups.remove(group.name);
+      if (removed > 0) {
+        SlateToast.show(context, '已删除分组「${group.name}」（$removed 个素材）');
+      }
+    }
+  }
+
+  Future<void> _handleGroupAction(
+    WhiteboardLibraryGroup group,
+    _LibraryGroupAction action,
+  ) async {
+    switch (action) {
+      case _LibraryGroupAction.rename:
+        await _renameGroup(group.name);
+      case _LibraryGroupAction.exportGroup:
+        await widget.onExportSelectedItems(
+          group.items.map((item) => item.id).toSet(),
+          suggestedName: group.name,
+        );
+      case _LibraryGroupAction.deleteGroup:
+        await _deleteGroup(group);
+    }
+  }
+
   Future<void> _handleCardAction(
     LibraryItem item,
     _LibraryCardAction action,
@@ -341,7 +451,11 @@ class _WhiteboardLibraryPanelState extends State<WhiteboardLibraryPanel> {
                       ]),
                       builder: (context, _) {
                         final allItems = widget.store.items;
-                        final visibleItems = widget.store.search(_searchQuery);
+                        final visibleGroups =
+                            widget.store.groupedItems(query: _searchQuery);
+                        final visibleItems = <LibraryItem>[
+                          for (final group in visibleGroups) ...group.items,
+                        ];
                         final selectedCount = widget.controller.selectedElements.length;
                         final hasCanvasSelection = selectedCount > 0;
 
@@ -401,7 +515,7 @@ class _WhiteboardLibraryPanelState extends State<WhiteboardLibraryPanel> {
                                     style: theme.textTheme.bodySmall,
                                     decoration: InputDecoration(
                                       isDense: true,
-                                      hintText: '搜索素材名称...',
+                                      hintText: '搜索素材或分组...',
                                       hintStyle: theme.textTheme.bodySmall
                                           ?.copyWith(
                                         color: colorScheme.onSurfaceVariant,
@@ -464,9 +578,12 @@ class _WhiteboardLibraryPanelState extends State<WhiteboardLibraryPanel> {
                             Expanded(
                               child: allItems.isEmpty
                                   ? _buildEmptyState(context)
-                                  : visibleItems.isEmpty
+                                  : visibleGroups.isEmpty
                                       ? _buildNoSearchMatches(context)
-                                      : _buildGrid(context, visibleItems),
+                                      : _buildGroupedList(
+                                          context,
+                                          visibleGroups,
+                                        ),
                             ),
                             if (allItems.isNotEmpty && !_isSelectionMode)
                               Padding(
@@ -719,75 +836,226 @@ class _WhiteboardLibraryPanelState extends State<WhiteboardLibraryPanel> {
     );
   }
 
-  Widget _buildGrid(BuildContext context, List<LibraryItem> items) {
-    return GridView.builder(
-      padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        crossAxisSpacing: 8,
-        mainAxisSpacing: 8,
-        childAspectRatio: 0.94,
-      ),
-      itemCount: items.length,
-      itemBuilder: (context, index) {
-        final item = items[index];
-        final isSelected = _selectedIds.contains(item.id);
-        final card = _LibraryItemCard(
-          key: ValueKey<String>('library_item_${item.id}'),
-          item: item,
-          isSelectionMode: _isSelectionMode,
-          isSelected: isSelected,
-          onTap: () {
-            if (_isSelectionMode) {
-              _toggleItemSelected(item.id);
-            } else {
-              widget.onPlaceItem(item);
-            }
-          },
-          onAction: (action) => unawaited(_handleCardAction(item, action)),
-        );
+  Widget _buildGroupedList(
+    BuildContext context,
+    List<WhiteboardLibraryGroup> groups,
+  ) {
+    final isSearching = _searchQuery.trim().isNotEmpty;
+    final slivers = <Widget>[];
 
-        if (_isSelectionMode) {
-          return card;
-        }
+    for (var i = 0; i < groups.length; i++) {
+      final group = groups[i];
+      final isCollapsed = !isSearching && _collapsedGroups.contains(group.name);
 
-        final colorScheme = Theme.of(context).colorScheme;
-        return Draggable<LibraryItem>(
-          data: item,
-          dragAnchorStrategy: pointerDragAnchorStrategy,
-          feedback: Material(
-            elevation: 6,
-            borderRadius: BorderRadius.circular(14),
-            color: colorScheme.surfaceContainerHigh,
-            child: SizedBox(
-              width: 112,
-              height: 92,
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: Column(
-                  children: <Widget>[
-                    Expanded(
-                      child: _LibraryItemThumbnail(item: item),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      item.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall,
-                    ),
-                  ],
-                ),
+      slivers.add(
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(10, i == 0 ? 4 : 10, 10, 4),
+            child: _buildGroupHeader(
+              context,
+              group: group,
+              isCollapsed: isCollapsed,
+            ),
+          ),
+        ),
+      );
+
+      if (!isCollapsed) {
+        slivers.add(
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(
+              10,
+              2,
+              10,
+              i == groups.length - 1 ? 8 : 2,
+            ),
+            sliver: SliverGrid(
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                crossAxisSpacing: 8,
+                mainAxisSpacing: 8,
+                childAspectRatio: 0.94,
+              ),
+              delegate: SliverChildBuilderDelegate(
+                (context, index) => _buildGridItem(context, group.items[index]),
+                childCount: group.items.length,
               ),
             ),
           ),
-          childWhenDragging: Opacity(
-            opacity: 0.38,
-            child: card,
-          ),
-          child: card,
         );
+      }
+    }
+
+    return CustomScrollView(slivers: slivers);
+  }
+
+  Widget _buildGroupHeader(
+    BuildContext context, {
+    required WhiteboardLibraryGroup group,
+    required bool isCollapsed,
+  }) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final groupIds = group.items.map((item) => item.id).toSet();
+    final allSelected =
+        groupIds.isNotEmpty && groupIds.every((id) => _selectedIds.contains(id));
+
+    return Material(
+      color: colorScheme.surfaceContainerHighest.withValues(
+        alpha: isDark ? 0.34 : 0.55,
+      ),
+      borderRadius: BorderRadius.circular(10),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _toggleGroupCollapsed(group.name),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(6, 4, 4, 4),
+          child: Row(
+            children: <Widget>[
+              Icon(
+                isCollapsed
+                    ? Icons.chevron_right_rounded
+                    : Icons.expand_more_rounded,
+                size: 16,
+                color: colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  group.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: colorScheme.onSurface,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                '${group.items.length} 项',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                  fontSize: 10.5,
+                ),
+              ),
+              const SizedBox(width: 2),
+              if (_isSelectionMode)
+                TextButton(
+                  onPressed: () => _toggleSelectGroup(group),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    minimumSize: const Size(0, 24),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: Text(
+                    allSelected ? '取消' : '选此组',
+                    style: theme.textTheme.labelSmall?.copyWith(fontSize: 10.5),
+                  ),
+                )
+              else
+                PopupMenuButton<_LibraryGroupAction>(
+                  tooltip: '分组操作',
+                  padding: EdgeInsets.zero,
+                  menuPadding: kSlateMenuPadding,
+                  iconSize: 15,
+                  constraints: kSlateMenuConstraints,
+                  style: IconButton.styleFrom(
+                    fixedSize: const Size(22, 22),
+                    minimumSize: const Size(22, 22),
+                    padding: EdgeInsets.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    foregroundColor: colorScheme.onSurfaceVariant,
+                  ),
+                  icon: const Icon(Icons.more_horiz_rounded, size: 14),
+                  onSelected: (action) =>
+                      unawaited(_handleGroupAction(group, action)),
+                  itemBuilder: (context) =>
+                      <PopupMenuEntry<_LibraryGroupAction>>[
+                    slatePopupMenuItem<_LibraryGroupAction>(
+                      value: _LibraryGroupAction.rename,
+                      icon: Icons.edit_outlined,
+                      label: '重命名分组',
+                    ),
+                    slatePopupMenuItem<_LibraryGroupAction>(
+                      value: _LibraryGroupAction.exportGroup,
+                      icon: Icons.file_download_outlined,
+                      label: '导出此分组',
+                    ),
+                    kSlateMenuDivider,
+                    slatePopupMenuItem<_LibraryGroupAction>(
+                      value: _LibraryGroupAction.deleteGroup,
+                      icon: Icons.delete_outline_rounded,
+                      label: '删除此分组',
+                      foregroundColor: colorScheme.error,
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGridItem(BuildContext context, LibraryItem item) {
+    final isSelected = _selectedIds.contains(item.id);
+    final card = _LibraryItemCard(
+      key: ValueKey<String>('library_item_${item.id}'),
+      item: item,
+      isSelectionMode: _isSelectionMode,
+      isSelected: isSelected,
+      onTap: () {
+        if (_isSelectionMode) {
+          _toggleItemSelected(item.id);
+        } else {
+          widget.onPlaceItem(item);
+        }
       },
+      onAction: (action) => unawaited(_handleCardAction(item, action)),
+    );
+
+    if (_isSelectionMode) {
+      return card;
+    }
+
+    final colorScheme = Theme.of(context).colorScheme;
+    return Draggable<LibraryItem>(
+      data: item,
+      dragAnchorStrategy: pointerDragAnchorStrategy,
+      feedback: Material(
+        elevation: 6,
+        borderRadius: BorderRadius.circular(14),
+        color: colorScheme.surfaceContainerHigh,
+        child: SizedBox(
+          width: 112,
+          height: 92,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Column(
+              children: <Widget>[
+                Expanded(
+                  child: _LibraryItemThumbnail(item: item),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  item.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      childWhenDragging: Opacity(
+        opacity: 0.38,
+        child: card,
+      ),
+      child: card,
     );
   }
 }

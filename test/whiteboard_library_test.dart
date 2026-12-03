@@ -65,45 +65,105 @@ void main() {
       reloaded.dispose();
     });
 
-    test('imports .excalidrawlib, resolves duplicate IDs and empty names',
+    test(
+        'imports .excalidrawlib, deduplicates by ID, groups by file name, and persists groups',
         () async {
       final store = WhiteboardLibraryStore(
         storageFileResolver: () => storageFile,
       );
-      await store.addFromElements(
+      final existing = (await store.addFromElements(
         elements: <Element>[_sampleRect()],
         name: '原始素材',
-      );
+      ))!;
+      expect(store.groupOf(existing.id), WhiteboardLibraryStore.defaultGroupName);
 
       final exported = store.exportContent();
-      // Importing the exact same file again must deduplicate IDs instead of colliding.
-      final importedCount = await store.importFromContent(
+      // Re-importing an identical item ID must skip it instead of duplicating.
+      final duplicateImport = await store.importFromContent(
         exported,
         'sample.excalidrawlib',
       );
-      expect(importedCount, 1);
-      expect(store.length, 2);
-      expect(store.items[0].id, isNot(equals(store.items[1].id)));
+      expect(duplicateImport.importedCount, 0);
+      expect(duplicateImport.skippedCount, 1);
+      expect(duplicateImport.groupName, 'sample');
+      expect(store.length, 1);
 
-      // Empty name in v2 payload gets a fallback Chinese name.
-      final unnamedDoc = LibraryDocument(
+      // Importing a mixed batch (1 duplicate ID + 2 new items, including an
+      // unnamed item and an intra-batch duplicate ID) only adds unique new items
+      // under the file-derived group name.
+      final mixedDoc = LibraryDocument(
         items: <LibraryItem>[
+          LibraryItem(
+            id: existing.id,
+            name: '重复项',
+            elements: <Element>[_sampleRect()],
+          ),
+          LibraryItem(
+            id: 'aws-ec2',
+            name: 'EC2 实例',
+            elements: <Element>[_sampleRect(x: 20)],
+          ),
+          LibraryItem(
+            id: 'aws-ec2',
+            name: '同文件重复 EC2',
+            elements: <Element>[_sampleRect(x: 25)],
+          ),
           LibraryItem(
             id: 'unnamed-1',
             name: '',
-            elements: <Element>[_sampleRect()],
+            elements: <Element>[_sampleRect(x: 40)],
           ),
         ],
       );
-      final unnamedJson = ExcalidrawLibCodec.serialize(unnamedDoc);
-      final count2 = await store.importFromContent(
-        unnamedJson,
-        'unnamed.excalidrawlib',
+      final mixedJson = ExcalidrawLibCodec.serialize(mixedDoc);
+      final mixedResult = await store.importFromContent(
+        mixedJson,
+        '/tmp/AWS 架构图.excalidrawlib',
       );
-      expect(count2, 1);
-      expect(store.items.last.name, '素材 3');
+      expect(mixedResult.groupName, 'AWS 架构图');
+      expect(mixedResult.importedCount, 2);
+      expect(mixedResult.skippedCount, 2);
+      expect(store.length, 3);
+      expect(store.items[1].id, 'aws-ec2');
+      expect(store.items[1].name, 'EC2 实例');
+      expect(store.items[2].name, '素材 3');
+      expect(store.groupOf('aws-ec2'), 'AWS 架构图');
+      expect(store.groupOf('unnamed-1'), 'AWS 架构图');
+
+      final groups = store.groupedItems();
+      expect(groups.map((g) => g.name).toList(), <String>[
+        WhiteboardLibraryStore.defaultGroupName,
+        'AWS 架构图',
+      ]);
+      expect(groups[0].items.length, 1);
+      expect(groups[1].items.length, 2);
+
+      // Search matches both item name and group name.
+      expect(store.groupedItems(query: 'AWS').single.items.length, 2);
+
+      // Reloading from disk preserves group assignments and order.
+      final reloaded = WhiteboardLibraryStore(
+        storageFileResolver: () => storageFile,
+      );
+      await reloaded.load();
+      expect(reloaded.length, 3);
+      expect(reloaded.groupNames, <String>[
+        WhiteboardLibraryStore.defaultGroupName,
+        'AWS 架构图',
+      ]);
+      expect(reloaded.groupOf('aws-ec2'), 'AWS 架构图');
+
+      // Group rename and remove work and update persisted metadata.
+      expect(await reloaded.renameGroup('AWS 架构图', '云架构'), isTrue);
+      expect(reloaded.groupOf('aws-ec2'), '云架构');
+      expect(await reloaded.removeGroup('云架构'), 2);
+      expect(reloaded.length, 1);
+      expect(reloaded.groupNames, <String>[
+        WhiteboardLibraryStore.defaultGroupName,
+      ]);
 
       store.dispose();
+      reloaded.dispose();
     });
 
     test('supports rename, duplicate, partial export, batch remove, and clear',
@@ -296,6 +356,55 @@ void main() {
       // Flush SlateToast auto-dismiss timer cleanly before teardown.
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
+    });
+
+    testWidgets('displays imported libraries in collapsible filename groups',
+        (tester) async {
+      final flowDoc = LibraryDocument(
+        items: <LibraryItem>[
+          LibraryItem(
+            id: 'flow-1',
+            name: '判断菱形',
+            elements: <Element>[_sampleRect()],
+          ),
+        ],
+      );
+      final netDoc = LibraryDocument(
+        items: <LibraryItem>[
+          LibraryItem(
+            id: 'net-1',
+            name: '负载均衡',
+            elements: <Element>[_sampleRect(x: 20)],
+          ),
+        ],
+      );
+      await store.importFromContent(
+        ExcalidrawLibCodec.serialize(flowDoc),
+        '流程图模板.excalidrawlib',
+      );
+      await store.importFromContent(
+        ExcalidrawLibCodec.serialize(netDoc),
+        '网络拓扑.excalidrawlib',
+      );
+
+      await tester.pumpWidget(wrapPanel());
+
+      expect(find.text('流程图模板'), findsOneWidget);
+      expect(find.text('网络拓扑'), findsOneWidget);
+      expect(find.text('判断菱形'), findsOneWidget);
+      expect(find.text('负载均衡'), findsOneWidget);
+
+      // Tapping a group header collapses its items.
+      await tester.tap(find.text('流程图模板'));
+      await tester.pump();
+      expect(find.text('判断菱形'), findsNothing);
+      expect(find.text('负载均衡'), findsOneWidget);
+
+      // Searching temporarily expands matching groups and matches group name.
+      await tester.enterText(find.byType(TextField), '流程图');
+      await tester.pump();
+      expect(find.text('判断菱形'), findsOneWidget);
+      expect(find.text('负载均衡'), findsNothing);
     });
   });
 }
