@@ -1,0 +1,179 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional version override (defaults to pubspec.yaml version)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-macos:
+    name: Build macOS (aarch64 DMG)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GITHUB_REF_FULL: ${{ github.ref }}
+          GITHUB_REF_SHORT: ${{ github.ref_name }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            RAW_VERSION="$INPUT_VERSION"
+          elif [[ "$GITHUB_REF_FULL" == refs/tags/v* ]]; then
+            RAW_VERSION="$GITHUB_REF_SHORT"
+          else
+            RAW_VERSION="$(sed -n 's/^version:[[:space:]]*\([^+[:space:]]*\).*/\1/p' pubspec.yaml)"
+          fi
+          VERSION="${RAW_VERSION#v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: ${VERSION}"
+
+      - name: Build macOS release & package DMG
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: make macOS VERSION="$VERSION"
+
+      - name: Generate SHA256 checksum
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cd dist
+          DMG_FILE="Slate-${VERSION}-macos-arm64.dmg"
+          shasum -a 256 "${DMG_FILE}" > "${DMG_FILE}.sha256"
+          cat "${DMG_FILE}.sha256"
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: slate-macos-arm64-dmg
+          path: |
+            dist/Slate-${{ steps.version.outputs.version }}-macos-arm64.dmg
+            dist/Slate-${{ steps.version.outputs.version }}-macos-arm64.dmg.sha256
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (x64 Portable ZIP)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GITHUB_REF_FULL: ${{ github.ref }}
+          GITHUB_REF_SHORT: ${{ github.ref_name }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            RAW_VERSION="$INPUT_VERSION"
+          elif [[ "$GITHUB_REF_FULL" == refs/tags/v* ]]; then
+            RAW_VERSION="$GITHUB_REF_SHORT"
+          else
+            RAW_VERSION="$(sed -n 's/^version:[[:space:]]*\([^+[:space:]]*\).*/\1/p' pubspec.yaml)"
+          fi
+          VERSION="${RAW_VERSION#v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: ${VERSION}"
+
+      - name: Fetch dependencies & build Windows x64 release
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter build windows --release
+
+      - name: Package Windows x64 portable ZIP
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $stageDir = "dist/Slate-$env:VERSION-windows-x86_64"
+          $zipFile = "Slate-$env:VERSION-windows-x86_64-portable.zip"
+          $zipOut = "dist/$zipFile"
+
+          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+          if (Test-Path $zipOut) { Remove-Item -Force $zipOut }
+
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item -Path "build/windows/x64/runner/Release/*" -Destination $stageDir -Recurse -Force
+          Compress-Archive -Path "$stageDir/*" -DestinationPath $zipOut -Force
+
+          $hash = (Get-FileHash -Path $zipOut -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zipFile" | Set-Content -Path "$zipOut.sha256" -Encoding utf8NoBOM
+          Write-Output "$hash  $zipFile"
+
+      - name: Upload Windows x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: slate-windows-x64-portable
+          path: |
+            dist/Slate-${{ steps.version.outputs.version }}-windows-x86_64-portable.zip
+            dist/Slate-${{ steps.version.outputs.version }}-windows-x86_64-portable.zip.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-macos, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Combine SHA256 checksums
+        shell: bash
+        run: |
+          cd release-artifacts
+          cat *.sha256 > SHA256SUMS.txt
+          rm -f *.sha256
+          ls -la
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-artifacts/* --clobber
+          else
+            gh release create "$TAG" release-artifacts/* \
+              --title "Slate $TAG" \
+              --generate-notes
+          fi
