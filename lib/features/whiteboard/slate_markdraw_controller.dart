@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' hide Element, SelectionOverlay;
 import 'package:markdraw/markdraw.dart' hide TextAlign;
 
@@ -43,6 +44,20 @@ class SlateMarkdrawController extends MarkdrawController {
   /// Ends secondary pointer suppression after pointer up/cancel.
   void endSecondaryPointerSuppression() {
     _suppressSecondaryPointer = false;
+  }
+
+  /// Centers the viewport on [scenePoint] while preserving the current zoom.
+  void centerViewportOn(Offset scenePoint, Size canvasSize) {
+    if (canvasSize.width <= 0 || canvasSize.height <= 0) return;
+    final zoom = editorState.viewport.zoom;
+    final nextViewport = ViewportState(
+      offset: Offset(
+        scenePoint.dx - canvasSize.width / (2 * zoom),
+        scenePoint.dy - canvasSize.height / (2 * zoom),
+      ),
+      zoom: zoom,
+    );
+    applyResult(UpdateViewportResult(nextViewport));
   }
 
   /// Selects the element (or its outermost group) under [localPosition] when
@@ -212,20 +227,37 @@ class SlateMarkdrawController extends MarkdrawController {
   }
 
   @override
+  MouseCursor get cursorForTool {
+    if (editorState.activeToolType == ToolType.laser) {
+      return SystemMouseCursors.none;
+    }
+    return super.cursorForTool;
+  }
+
+  @override
   void onPointerDown(Offset localPosition) {
-    if (_suppressSecondaryPointer) return;
+    if (_suppressSecondaryPointer ||
+        editorState.activeToolType == ToolType.laser) {
+      return;
+    }
     super.onPointerDown(localPosition);
   }
 
   @override
   void onPointerMove(Offset localPosition, Offset delta) {
-    if (_suppressSecondaryPointer) return;
+    if (_suppressSecondaryPointer ||
+        editorState.activeToolType == ToolType.laser) {
+      return;
+    }
     super.onPointerMove(localPosition, delta);
   }
 
   @override
   void onPointerUp(Offset localPosition) {
-    if (_suppressSecondaryPointer) return;
+    if (_suppressSecondaryPointer ||
+        editorState.activeToolType == ToolType.laser) {
+      return;
+    }
     super.onPointerUp(localPosition);
   }
 }

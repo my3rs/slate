@@ -1,15 +1,20 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 // Legacy SDK Material surface required by mind_map_flutter's inline TextField.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' as legacy_material;
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mind_map_flutter/mind_map_flutter.dart';
 
 import '../../core/models/tab_document.dart';
 import '../../core/theme/slate_motion.dart';
 import '../../core/theme/slate_tokens.dart';
+import '../../core/utils/platform_utils.dart';
 import '../../core/widgets/canvas_floating_bar.dart';
+import '../../core/widgets/canvas_laser_overlay.dart';
+import '../../core/widgets/canvas_minimap.dart';
 import '../../core/widgets/m3e_connected_button_group.dart';
 import '../../core/widgets/slate_text_prompt_dialog.dart';
 import '../../core/widgets/slate_toast.dart';
@@ -19,6 +24,7 @@ import '../workspace/workspace_controller.dart';
 import 'widgets/mindmap_canvas_style_panel.dart';
 import 'widgets/mindmap_floating_toolbar.dart';
 import 'widgets/mindmap_icon_picker_dialog.dart';
+import 'widgets/mindmap_minimap.dart';
 
 /// Mind map editor pane powered by `mind_map_flutter` with full M3E toolbar,
 /// 100% initial centering, lossless attribute hydration, theme sync, Chinese UI,
@@ -65,12 +71,15 @@ class _MindMapViewState extends State<MindMapView> {
   StreamSubscription<MindMapEvent>? _eventSub;
   Map<String, dynamic>? _loadedRootJson;
 
+  final ValueNotifier<Size> _viewportSizeNotifier =
+      ValueNotifier<Size>(Size.zero);
   Size _viewportSize = Size.zero;
   bool _didInitialCenter = false;
   bool _isCanvasRevealed = false;
   bool _isFocusMode = false;
   bool _isReadOnly = false;
   bool _isStylePanelOpen = false;
+  bool _isMinimapVisible = false;
   bool _hasCustomTheme = false;
   Brightness? _syncedBrightness;
   MindMapInteractionMode _interactionMode = MindMapInteractionMode.normal;
@@ -123,6 +132,8 @@ class _MindMapViewState extends State<MindMapView> {
         setState(() => _interactionMode = MindMapInteractionMode.normal);
       }
     });
+
+    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
   }
 
   void _registerWorkspaceHooks(WorkspaceController workspace, String tabId) {
@@ -176,7 +187,9 @@ class _MindMapViewState extends State<MindMapView> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     _eventSub?.cancel();
+    _viewportSizeNotifier.dispose();
     widget.workspace.unregisterSerializer(
       widget.document.id,
       expected: _serializer,
@@ -440,6 +453,50 @@ class _MindMapViewState extends State<MindMapView> {
     _controller.startArrowCreationMode();
   }
 
+  bool _isActiveMindMap() {
+    if (!mounted) return false;
+    if (widget.workspace.activeTab?.id != widget.document.id) return false;
+    final route = ModalRoute.of(context);
+    return route == null || route.isCurrent;
+  }
+
+  bool _handleHardwareKey(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+    if (!_isActiveMindMap()) return false;
+
+    if (event.logicalKey == LogicalKeyboardKey.escape &&
+        _interactionMode == MindMapInteractionMode.laser) {
+      setState(() => _interactionMode = MindMapInteractionMode.normal);
+      return true;
+    }
+
+    if (event.logicalKey == LogicalKeyboardKey.keyL) {
+      final keyboard = HardwareKeyboard.instance;
+      final hasPrimaryModifier = PlatformUtils.isMacOS
+          ? keyboard.isMetaPressed && !keyboard.isControlPressed
+          : keyboard.isControlPressed && !keyboard.isMetaPressed;
+      if (hasPrimaryModifier && !keyboard.isShiftPressed && !keyboard.isAltPressed) {
+        _toggleLaserMode();
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  void _toggleLaserMode() {
+    if (_interactionMode == MindMapInteractionMode.laser) {
+      setState(() => _interactionMode = MindMapInteractionMode.normal);
+      return;
+    }
+    if (_interactionMode == MindMapInteractionMode.creatingArrow) {
+      _controller.exitArrowCreationMode();
+    } else if (_interactionMode == MindMapInteractionMode.creatingSummary) {
+      _controller.exitSummaryCreationMode();
+    }
+    setState(() => _interactionMode = MindMapInteractionMode.laser);
+  }
+
   void _cancelInteractionMode() {
     if (_interactionMode == MindMapInteractionMode.creatingArrow) {
       _controller.exitArrowCreationMode();
@@ -462,7 +519,10 @@ class _MindMapViewState extends State<MindMapView> {
   }
 
   void _toggleReadOnly() {
-    _cancelInteractionMode();
+    if (_interactionMode == MindMapInteractionMode.creatingArrow ||
+        _interactionMode == MindMapInteractionMode.creatingSummary) {
+      _cancelInteractionMode();
+    }
     final next = !_isReadOnly;
     _controller.updateConfig(_buildConfig(readOnly: next));
     setState(() {
@@ -473,6 +533,10 @@ class _MindMapViewState extends State<MindMapView> {
 
   void _toggleStylePanel() {
     setState(() => _isStylePanelOpen = !_isStylePanelOpen);
+  }
+
+  void _toggleMinimap() {
+    setState(() => _isMinimapVisible = !_isMinimapVisible);
   }
 
   void _applyLayoutDirection(LayoutDirection direction) {
@@ -788,8 +852,7 @@ class _MindMapViewState extends State<MindMapView> {
       unawaited(Future<void>.delayed(const Duration(milliseconds: 120), () {
         if (!mounted) return;
         _controller.setViewportSize(_viewportSize);
-        _controller.setZoom(1.0);
-        _controller.centerView(duration: Duration.zero);
+        _controller.centerView(scale: 1.0, duration: Duration.zero);
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted || _isCanvasRevealed) return;
           setState(() => _isCanvasRevealed = true);
@@ -798,12 +861,41 @@ class _MindMapViewState extends State<MindMapView> {
     });
   }
 
+  static const double _zoomStep = 0.1;
+
+  void _zoomTo(double targetScale) {
+    final zm = _controller.zoomPanManager;
+    final clamped = targetScale.clamp(zm.minScale, zm.maxScale).toDouble();
+    if ((clamped - zm.scale).abs() < 1e-6) return;
+    final hasViewport = _viewportSize.width > 0 && _viewportSize.height > 0;
+    if (hasViewport) {
+      _controller.setViewportSize(_viewportSize);
+    }
+    final focalPoint = hasViewport
+        ? Offset(_viewportSize.width / 2, _viewportSize.height / 2)
+        : null;
+    _controller.setZoom(
+      clamped,
+      focalPoint: focalPoint,
+      duration: SlateMotion.resolveDuration(
+        context,
+        duration: const Duration(milliseconds: 180),
+      ),
+    );
+  }
+
+  void _zoomIn() => _zoomTo(_controller.zoomPanManager.scale + _zoomStep);
+
+  void _zoomOut() => _zoomTo(_controller.zoomPanManager.scale - _zoomStep);
+
+  void _resetZoom() => _zoomTo(1.0);
+
   void _resetZoomAndCenter() {
     if (_viewportSize.width > 0 && _viewportSize.height > 0) {
       _controller.setViewportSize(_viewportSize);
     }
-    _controller.setZoom(1.0);
     _controller.centerView(
+      scale: 1.0,
       duration: SlateMotion.resolveDuration(
         context,
         duration: const Duration(milliseconds: 420),
@@ -818,6 +910,41 @@ class _MindMapViewState extends State<MindMapView> {
     return ListenableBuilder(
       listenable: _controller,
       builder: (context, _) {
+        if (_interactionMode == MindMapInteractionMode.laser) {
+          return Material(
+            color: colorScheme.errorContainer,
+            elevation: 2,
+            shadowColor: colorScheme.shadow.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(tokens.pillRadius),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  const _PulsingDot(color: Color(0xFFFF1744)),
+                  const SizedBox(width: 8),
+                  Text(
+                    '激光笔模式 · 拖动演示，右键平移，滚轮缩放',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          color: colorScheme.onErrorContainer,
+                          fontWeight: FontWeight.w500,
+                        ),
+                  ),
+                  const SizedBox(width: 10),
+                  FilledButton.tonal(
+                    onPressed: _cancelInteractionMode,
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    child: const Text('退出'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
         if (_interactionMode == MindMapInteractionMode.creatingSummary) {
           final selectedIds = _controller.summarySelectedNodeIds;
           final rootNode = _controller.getData().nodeData;
@@ -1039,6 +1166,11 @@ class _MindMapViewState extends State<MindMapView> {
                   _viewportSize = size;
                   _controller.setViewportSize(size);
                   _scheduleInitialCenter(size);
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted && _viewportSizeNotifier.value != size) {
+                      _viewportSizeNotifier.value = size;
+                    }
+                  });
                 }
                 return AnimatedOpacity(
                   opacity: _isCanvasRevealed ? 1.0 : 0.0,
@@ -1067,6 +1199,32 @@ class _MindMapViewState extends State<MindMapView> {
                 );
               },
             ),
+          ),
+        ),
+
+        // Glowing optical laser pointer overlay (blocks node drags while
+        // forwarding wheel zoom and right-click panning to the mind map).
+        Positioned.fill(
+          child: CanvasLaserOverlay(
+            key: const ValueKey<String>('mindmap_laser_overlay'),
+            enabled: _interactionMode == MindMapInteractionMode.laser,
+            consumePointerEvents: true,
+            onPointerSignal: (event) {
+              if (event is PointerScrollEvent) {
+                if (_viewportSize.width > 0 && _viewportSize.height > 0) {
+                  _controller.setViewportSize(_viewportSize);
+                }
+                _controller.zoomPanManager.handleMouseWheel(
+                  event,
+                  event.localPosition,
+                );
+              }
+            },
+            onSecondaryPanStart: (pos) =>
+                _controller.zoomPanManager.handlePanStart(pos),
+            onSecondaryPanUpdate: (delta) =>
+                _controller.zoomPanManager.handlePanUpdate(delta),
+            onSecondaryPanEnd: () => _controller.zoomPanManager.handlePanEnd(),
           ),
         ),
 
@@ -1217,6 +1375,25 @@ class _MindMapViewState extends State<MindMapView> {
           ),
         ),
 
+        // Floating M3E Minimap (bottom-right, above view toolbar)
+        Positioned(
+          right: 16,
+          bottom: 84,
+          child: CanvasMinimapOverlay(
+            visible: _isMinimapVisible,
+            child: ValueListenableBuilder<Size>(
+              key: const ValueKey<String>('mindmap_minimap'),
+              valueListenable: _viewportSizeNotifier,
+              builder: (context, size, _) {
+                return MindMapMinimap(
+                  controller: _controller,
+                  viewportSize: size,
+                );
+              },
+            ),
+          ),
+        ),
+
         // Three-zone M3E bottom dock:
         // left = history, center = node creation/annotation, right = view & state
         Positioned(
@@ -1245,7 +1422,18 @@ class _MindMapViewState extends State<MindMapView> {
                             : null,
                       ),
                 center: _isReadOnly
-                    ? null
+                    ? CanvasFloatingBar(
+                        children: <Widget>[
+                          CanvasToolIconButton(
+                            iconWidget: const LaserToolIcon(),
+                            tooltip:
+                                '激光笔 (${PlatformUtils.primaryModifierLabel}+L)',
+                            isActive:
+                                _interactionMode == MindMapInteractionMode.laser,
+                            onPressed: _toggleLaserMode,
+                          ),
+                        ],
+                      )
                     : MindMapFloatingToolbar(
                         canDelete: !rootSelected,
                         canInsertParent: !rootSelected,
@@ -1260,16 +1448,28 @@ class _MindMapViewState extends State<MindMapView> {
                         onEditLink: _showHyperlinkDialog,
                         onToggleSummaryMode: _toggleSummaryMode,
                         onToggleArrowMode: _toggleArrowMode,
+                        onToggleLaserMode: _toggleLaserMode,
                       ),
-                trailing: MindMapViewToolbar(
-                  isFocusMode: _isFocusMode,
-                  isReadOnly: _isReadOnly,
-                  isStylePanelOpen: _isStylePanelOpen,
-                  onToggleStylePanel: _toggleStylePanel,
-                  onToggleFocusMode: _toggleFocusMode,
-                  onToggleReadOnly: _toggleReadOnly,
-                  onCenterView: _resetZoomAndCenter,
-                  onFitToView: _controller.fitToView,
+                trailing: Builder(
+                  builder: (context) {
+                    final zm = _controller.zoomPanManager;
+                    return MindMapViewToolbar(
+                      isFocusMode: _isFocusMode,
+                      isReadOnly: _isReadOnly,
+                      isStylePanelOpen: _isStylePanelOpen,
+                      zoom: zm.scale,
+                      onToggleStylePanel: _toggleStylePanel,
+                      onToggleFocusMode: _toggleFocusMode,
+                      onToggleReadOnly: _toggleReadOnly,
+                      onZoomOut: zm.scale > zm.minScale + 1e-6 ? _zoomOut : null,
+                      onZoomIn: zm.scale < zm.maxScale - 1e-6 ? _zoomIn : null,
+                      onResetZoom: _resetZoom,
+                      onCenterView: _resetZoomAndCenter,
+                      onFitToView: _controller.fitToView,
+                      isMinimapVisible: _isMinimapVisible,
+                      onToggleMinimap: _toggleMinimap,
+                    );
+                  },
                 ),
               );
             },

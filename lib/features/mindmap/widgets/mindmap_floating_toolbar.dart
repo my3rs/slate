@@ -1,12 +1,15 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/utils/platform_utils.dart';
 import '../../../core/widgets/canvas_floating_bar.dart';
+import '../../../core/widgets/canvas_laser_overlay.dart';
 
 /// Active interactive mode banner for multi-step mind map actions.
 enum MindMapInteractionMode {
   normal,
   creatingArrow,
   creatingSummary,
+  laser,
 }
 
 /// M3E bottom-center creation toolbar for the mind map canvas.
@@ -28,6 +31,7 @@ class MindMapFloatingToolbar extends StatelessWidget {
     required this.onEditLink,
     required this.onToggleSummaryMode,
     required this.onToggleArrowMode,
+    required this.onToggleLaserMode,
   });
 
   final bool canDelete;
@@ -44,6 +48,7 @@ class MindMapFloatingToolbar extends StatelessWidget {
   final VoidCallback onEditLink;
   final VoidCallback onToggleSummaryMode;
   final VoidCallback onToggleArrowMode;
+  final VoidCallback onToggleLaserMode;
 
   @override
   Widget build(BuildContext context) {
@@ -101,6 +106,13 @@ class MindMapFloatingToolbar extends StatelessWidget {
           isActive: interactionMode == MindMapInteractionMode.creatingArrow,
           onPressed: isReadOnly ? null : onToggleArrowMode,
         ),
+        const SizedBox(width: 10),
+        CanvasToolIconButton(
+          iconWidget: const LaserToolIcon(),
+          tooltip: '激光笔 (${PlatformUtils.primaryModifierLabel}+L)',
+          isActive: interactionMode == MindMapInteractionMode.laser,
+          onPressed: onToggleLaserMode,
+        ),
       ],
     );
   }
@@ -113,22 +125,34 @@ class MindMapViewToolbar extends StatelessWidget {
     required this.isFocusMode,
     required this.isReadOnly,
     required this.isStylePanelOpen,
+    required this.zoom,
     required this.onToggleStylePanel,
     required this.onToggleFocusMode,
     required this.onToggleReadOnly,
+    required this.onZoomOut,
+    required this.onZoomIn,
+    required this.onResetZoom,
     required this.onCenterView,
     required this.onFitToView,
+    this.isMinimapVisible = false,
+    this.onToggleMinimap,
   });
 
   final bool isFocusMode;
   final bool isReadOnly;
   final bool isStylePanelOpen;
+  final double zoom;
 
   final VoidCallback onToggleStylePanel;
   final VoidCallback onToggleFocusMode;
   final VoidCallback onToggleReadOnly;
+  final VoidCallback? onZoomOut;
+  final VoidCallback? onZoomIn;
+  final VoidCallback onResetZoom;
   final VoidCallback onCenterView;
   final VoidCallback onFitToView;
+  final bool isMinimapVisible;
+  final VoidCallback? onToggleMinimap;
 
   @override
   Widget build(BuildContext context) {
@@ -154,6 +178,14 @@ class MindMapViewToolbar extends StatelessWidget {
           isActive: isReadOnly,
           onPressed: onToggleReadOnly,
         ),
+        const CanvasBarDivider(),
+        CanvasZoomControls(
+          zoom: zoom,
+          onZoomOut: onZoomOut,
+          onZoomIn: onZoomIn,
+          onResetZoom: onResetZoom,
+        ),
+        const CanvasBarDivider(),
         CanvasToolIconButton(
           icon: Icons.my_location_rounded,
           tooltip: '居中',
@@ -164,6 +196,13 @@ class MindMapViewToolbar extends StatelessWidget {
           tooltip: '适应画布',
           onPressed: onFitToView,
         ),
+        if (onToggleMinimap != null)
+          CanvasToolIconButton(
+            icon: isMinimapVisible ? Icons.map_rounded : Icons.map_outlined,
+            tooltip: isMinimapVisible ? '隐藏小地图' : '小地图',
+            isActive: isMinimapVisible,
+            onPressed: onToggleMinimap,
+          ),
       ],
     );
   }
