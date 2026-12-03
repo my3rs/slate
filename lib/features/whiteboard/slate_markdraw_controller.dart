@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' hide Element, SelectionOverlay;
 import 'package:markdraw/markdraw.dart' hide TextAlign;
@@ -58,6 +60,46 @@ class SlateMarkdrawController extends MarkdrawController {
       zoom: zoom,
     );
     applyResult(UpdateViewportResult(nextViewport));
+  }
+
+  /// Centers all active scene elements in [canvasSize], keeping zoom at 100%
+  /// when the content fits comfortably and scaling down only when it exceeds
+  /// the available viewport area.
+  bool centerContent(
+    Size canvasSize, {
+    double horizontalPadding = 64.0,
+    double verticalPadding = 88.0,
+  }) {
+    if (canvasSize.width <= 0 || canvasSize.height <= 0) return false;
+    final bounds = ExportBounds.compute(editorState.scene, padding: 0);
+    if (bounds == null) return false;
+
+    final availableWidth =
+        math.max(1.0, canvasSize.width - horizontalPadding * 2);
+    final availableHeight =
+        math.max(1.0, canvasSize.height - verticalPadding * 2);
+
+    double targetZoom = 1.0;
+    if (bounds.size.width > 0 && bounds.size.height > 0) {
+      final fitZoom = math.min(
+        availableWidth / bounds.size.width,
+        availableHeight / bounds.size.height,
+      );
+      if (fitZoom < 1.0) {
+        targetZoom = fitZoom.clamp(config.minZoom, 1.0).toDouble();
+      }
+    }
+
+    final center = bounds.center;
+    final nextViewport = ViewportState(
+      offset: Offset(
+        center.x - canvasSize.width / (2 * targetZoom),
+        center.y - canvasSize.height / (2 * targetZoom),
+      ),
+      zoom: targetZoom,
+    );
+    applyResult(UpdateViewportResult(nextViewport));
+    return true;
   }
 
   /// Selects the element (or its outermost group) under [localPosition] when

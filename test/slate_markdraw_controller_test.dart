@@ -1,9 +1,15 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdraw/markdraw.dart' hide TextAlign;
 import 'package:material_ui/material_ui.dart' hide Element, SelectionOverlay;
+import 'package:slate/core/models/document_type.dart';
+import 'package:slate/core/models/tab_document.dart';
 import 'package:slate/core/theme/slate_theme.dart';
 import 'package:slate/features/whiteboard/slate_markdraw_controller.dart';
+import 'package:slate/features/whiteboard/whiteboard_view.dart';
 import 'package:slate/features/whiteboard/widgets/whiteboard_property_panel.dart';
+import 'package:slate/features/workspace/workspace_controller.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -211,6 +217,173 @@ void main() {
       expect(controller.deleteSelected(), isTrue);
       expect(controller.editorState.scene.activeElements.length, 2);
     });
+
+    test('centerContent centers small scenes at 100% and fits oversized scenes',
+        () {
+      final controller = SlateMarkdrawController();
+      addTearDown(controller.dispose);
+
+      const canvasSize = Size(1000, 800);
+
+      // Empty scene: no-op
+      expect(controller.centerContent(canvasSize), isFalse);
+      expect(controller.editorState.viewport, const ViewportState());
+
+      // Small element off-center at (500, 400) size 200x100 -> center (600, 450)
+      controller.switchTool(ToolType.rectangle);
+      controller.onPointerDown(const Offset(500, 400));
+      controller.onPointerMove(const Offset(700, 500), const Offset(200, 100));
+      controller.onPointerUp(const Offset(700, 500));
+
+      expect(controller.centerContent(canvasSize), isTrue);
+      final smallVp = controller.editorState.viewport;
+      expect(smallVp.zoom, closeTo(1.0, 1e-6));
+      final screenCenterOfSmall = smallVp.sceneToScreen(const Offset(600, 450));
+      expect(screenCenterOfSmall.dx, closeTo(500.0, 1e-3));
+      expect(screenCenterOfSmall.dy, closeTo(400.0, 1e-3));
+
+      // Oversized scene: add an element far away so width=2400, height=1600
+      controller.applyResult(UpdateViewportResult(const ViewportState()));
+      controller.switchTool(ToolType.rectangle);
+      controller.onPointerDown(const Offset(2700, 1900));
+      controller.onPointerMove(const Offset(2900, 2000), const Offset(200, 100));
+      controller.onPointerUp(const Offset(2900, 2000));
+
+      expect(controller.centerContent(canvasSize), isTrue);
+      final largeVp = controller.editorState.viewport;
+      expect(largeVp.zoom, lessThan(1.0));
+      // Combined bounds: x=[500..2900] (center 1700), y=[400..2000] (center 1200)
+      final screenCenterOfLarge = largeVp.sceneToScreen(const Offset(1700, 1200));
+      expect(screenCenterOfLarge.dx, closeTo(500.0, 1e-3));
+      expect(screenCenterOfLarge.dy, closeTo(400.0, 1e-3));
+    });
+
+    testWidgets(
+      'WhiteboardView reveals with opacity/scale animation and centers loaded content',
+      (tester) async {
+        tester.view.physicalSize = const Size(1000, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final workspace = WorkspaceController(
+          enableAutoSaveTimer: false,
+          loadPersistedState: false,
+        );
+        addTearDown(workspace.dispose);
+
+        final excalidrawJson = jsonEncode(<String, dynamic>{
+          'type': 'excalidraw',
+          'version': 2,
+          'source': 'slate-test',
+          'elements': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'id': 'rect-1',
+              'type': 'rectangle',
+              'x': 600,
+              'y': 400,
+              'width': 200,
+              'height': 100,
+              'angle': 0,
+              'strokeColor': '#1e1e1e',
+              'backgroundColor': 'transparent',
+              'fillStyle': 'solid',
+              'strokeWidth': 2,
+              'strokeStyle': 'solid',
+              'roughness': 1,
+              'opacity': 100,
+              'groupIds': <String>[],
+              'seed': 1,
+              'version': 1,
+              'versionNonce': 1,
+              'isDeleted': false,
+              'boundElements': null,
+              'updated': 1,
+              'link': null,
+              'locked': false,
+            },
+          ],
+          'appState': <String, dynamic>{
+            'viewBackgroundColor': '#ffffff',
+          },
+        });
+
+        final doc = TabDocument(
+          id: 'wb-centered',
+          title: '测试白板',
+          type: DocumentType.whiteboard,
+          initialContent: excalidrawJson,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: SlateTheme.light(),
+            builder: (context, child) {
+              // ignore: deprecated_member_use
+              return MaterialUiCompatibilityBridge(child: child!);
+            },
+            home: Scaffold(
+              body: SizedBox(
+                width: 1000,
+                height: 800,
+                child: WhiteboardView(
+                  document: doc,
+                  workspace: workspace,
+                  onSave: () {},
+                  onSaveAs: () {},
+                  onOpen: () {},
+                  onExportPng: () {},
+                  onExportSvg: () {},
+                  onImportLibrary: () {},
+                  onExportLibrary: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // On first frame, canvas starts hidden & slightly scaled down
+        final opacityBefore = tester.widget<AnimatedOpacity>(
+          find.ancestor(
+            of: find.byType(MarkdrawEditor),
+            matching: find.byType(AnimatedOpacity),
+          ),
+        );
+        final scaleBefore = tester.widget<AnimatedScale>(
+          find.ancestor(
+            of: find.byType(MarkdrawEditor),
+            matching: find.byType(AnimatedScale),
+          ),
+        );
+        expect(opacityBefore.opacity, 0.0);
+        expect(scaleBefore.scale, 0.96);
+
+        // After post-frame callbacks & reveal animation settle
+        await tester.pumpAndSettle();
+
+        final opacityAfter = tester.widget<AnimatedOpacity>(
+          find.ancestor(
+            of: find.byType(MarkdrawEditor),
+            matching: find.byType(AnimatedOpacity),
+          ),
+        );
+        final scaleAfter = tester.widget<AnimatedScale>(
+          find.ancestor(
+            of: find.byType(MarkdrawEditor),
+            matching: find.byType(AnimatedScale),
+          ),
+        );
+        expect(opacityAfter.opacity, 1.0);
+        expect(scaleAfter.scale, 1.0);
+
+        // Loaded element (center at 700, 450) should be centered in 1000x800 canvas
+        final editor = tester.widget<MarkdrawEditor>(find.byType(MarkdrawEditor));
+        final vp = editor.controller!.editorState.viewport;
+        expect(vp.zoom, closeTo(1.0, 1e-6));
+        final screenCenter = vp.sceneToScreen(const Offset(700, 450));
+        expect(screenCenter.dx, closeTo(500.0, 1e-3));
+        expect(screenCenter.dy, closeTo(400.0, 1e-3));
+      },
+    );
 
     testWidgets(
       'WhiteboardPropertyPanel renders all sections and opens pickers cleanly under material_ui',

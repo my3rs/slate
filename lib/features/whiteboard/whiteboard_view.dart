@@ -81,6 +81,8 @@ class _WhiteboardViewState extends State<WhiteboardView> {
       ValueNotifier<Size>(Size.zero);
   final FocusNode _spacePanFocusNode = FocusNode(debugLabel: 'WhiteboardSpacePan');
   Size _canvasSize = Size.zero;
+  bool _didInitialCenter = false;
+  bool _isCanvasRevealed = false;
   ToolType? _toolBeforeSpace;
   Brightness? _syncedBrightness;
   bool _isMinimapVisible = false;
@@ -277,6 +279,29 @@ class _WhiteboardViewState extends State<WhiteboardView> {
     if (_canvasSize.width > 0 && _canvasSize.height > 0) {
       _controller.zoomToFit(_canvasSize);
     }
+  }
+
+  void _scheduleInitialCenterAndReveal(Size canvasSize) {
+    if (_didInitialCenter) return;
+    _didInitialCenter = true;
+    // Center loaded scene elements while the canvas is still hidden
+    // (opacity = 0, scale = 0.96), then reveal smoothly in place to match
+    // MindMapView's opening transition.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final didCenter = _controller.centerContent(_canvasSize);
+      if (!didCenter) {
+        if (!_isCanvasRevealed) {
+          setState(() => _isCanvasRevealed = true);
+        }
+        return;
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _isCanvasRevealed) return;
+        setState(() => _isCanvasRevealed = true);
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    });
   }
 
   void _toggleMinimap() {
@@ -501,66 +526,95 @@ class _WhiteboardViewState extends State<WhiteboardView> {
         fit: StackFit.expand,
         children: <Widget>[
           Positioned.fill(
-          child: _SecondaryPointerGuard(
-            onSecondaryPointerDown: (localPosition) {
-              _controller.beginSecondaryPointerSuppression();
-              if (!isPresentation) {
-                _controller.selectElementAtIfUnselected(localPosition);
-              }
-            },
-            onSecondaryPointerEnd: _controller.endSecondaryPointerSuppression,
-            onSecondaryTapUp: (globalPosition) {
-              unawaited(_showCanvasContextMenu(globalPosition));
-            },
-            child: Listener(
-              behavior: HitTestBehavior.translucent,
-              onPointerDown: (_) {
-                if (_isSpacePanning.value) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted && _isSpacePanning.value) {
-                      _spacePanFocusNode.requestFocus();
-                    }
-                  });
-                }
+            child: ListenableBuilder(
+              listenable: _controller,
+              builder: (context, child) {
+                return ColoredBox(
+                  color: parseColor(_controller.canvasBackgroundColor),
+                  child: child,
+                );
               },
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final nextSize = constraints.biggest;
-                  if (nextSize != _canvasSize) {
-                    _canvasSize = nextSize;
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (mounted && _canvasSizeNotifier.value != nextSize) {
-                        _canvasSizeNotifier.value = nextSize;
-                      }
-                    });
+              child: _SecondaryPointerGuard(
+                onSecondaryPointerDown: (localPosition) {
+                  _controller.beginSecondaryPointerSuppression();
+                  if (!isPresentation) {
+                    _controller.selectElementAtIfUnselected(localPosition);
                   }
-                  return MarkdrawEditor(
-                    controller: _controller,
-                    config: MarkdrawEditorConfig(
-                      initialBackground: tokens.canvasBackgroundHex,
-                      showToolbar: false,
-                      showPropertyPanel: false,
-                      showZoomControls: false,
-                      showHelpButton: false,
-                      showLibraryPanel: false,
-                      showMarkdownButton: false,
-                      showMenu: false,
-                    ),
-                    onSave: widget.onSave,
-                    onSaveAs: widget.onSaveAs,
-                    onOpen: widget.onOpen,
-                    onExportPng: widget.onExportPng,
-                    onExportSvg: widget.onExportSvg,
-                    onImportLibrary: widget.onImportLibrary,
-                    onExportLibrary: widget.onExportLibrary,
-                    onSceneChanged: (_) =>
-                        widget.workspace.markDirty(widget.document.id),
-                  );
                 },
+                onSecondaryPointerEnd: _controller.endSecondaryPointerSuppression,
+                onSecondaryTapUp: (globalPosition) {
+                  unawaited(_showCanvasContextMenu(globalPosition));
+                },
+                child: Listener(
+                  behavior: HitTestBehavior.translucent,
+                  onPointerDown: (_) {
+                    if (_isSpacePanning.value) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted && _isSpacePanning.value) {
+                          _spacePanFocusNode.requestFocus();
+                        }
+                      });
+                    }
+                  },
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final nextSize = constraints.biggest;
+                      if (nextSize.width > 0 &&
+                          nextSize.height > 0 &&
+                          nextSize != _canvasSize) {
+                        _canvasSize = nextSize;
+                        _scheduleInitialCenterAndReveal(nextSize);
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted &&
+                              _canvasSizeNotifier.value != nextSize) {
+                            _canvasSizeNotifier.value = nextSize;
+                          }
+                        });
+                      }
+                      return AnimatedOpacity(
+                        opacity: _isCanvasRevealed ? 1.0 : 0.0,
+                        duration: SlateMotion.resolveDuration(
+                          context,
+                          duration: const Duration(milliseconds: 420),
+                        ),
+                        curve: SlateMotion.effectsCurve,
+                        child: AnimatedScale(
+                          scale: _isCanvasRevealed ? 1.0 : 0.96,
+                          duration: SlateMotion.resolveDuration(
+                            context,
+                            duration: const Duration(milliseconds: 480),
+                          ),
+                          curve: SlateMotion.spatialCurve,
+                          child: MarkdrawEditor(
+                            controller: _controller,
+                            config: MarkdrawEditorConfig(
+                              initialBackground: tokens.canvasBackgroundHex,
+                              showToolbar: false,
+                              showPropertyPanel: false,
+                              showZoomControls: false,
+                              showHelpButton: false,
+                              showLibraryPanel: false,
+                              showMarkdownButton: false,
+                              showMenu: false,
+                            ),
+                            onSave: widget.onSave,
+                            onSaveAs: widget.onSaveAs,
+                            onOpen: widget.onOpen,
+                            onExportPng: widget.onExportPng,
+                            onExportSvg: widget.onExportSvg,
+                            onImportLibrary: widget.onImportLibrary,
+                            onExportLibrary: widget.onExportLibrary,
+                            onSceneChanged: (_) =>
+                                widget.workspace.markDirty(widget.document.id),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
               ),
             ),
           ),
-        ),
 
         // Glowing optical laser pointer overlay (replaces markdraw's plain red line)
         Positioned.fill(
