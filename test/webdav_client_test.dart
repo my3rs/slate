@@ -135,6 +135,32 @@ void main() {
       await store.delete('nas_1', '第1课.excalidraw');
       expect(await store.read('nas_1', '第1课.excalidraw'), isNull);
     });
+
+    test('renames single cached file and folder prefix entries', () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('slate_cache_rename_test');
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      final store = RemoteCacheStore(overrideRootDir: tempDir);
+      await store.write(
+        profileId: 'nas_1',
+        relativePath: '第一章/笔记.excalidraw',
+        content: '{"v":1}',
+        baseEtag: 'etag-1',
+        pendingSync: false,
+      );
+
+      await store.rename('nas_1', '第一章/笔记.excalidraw', '第一章/讲义.excalidraw');
+      expect(await store.read('nas_1', '第一章/笔记.excalidraw'), isNull);
+      final renamed = await store.read('nas_1', '第一章/讲义.excalidraw');
+      expect(renamed?.content, '{"v":1}');
+
+      await store.renamePrefix('nas_1', '第一章', '第一单元');
+      expect(await store.read('nas_1', '第一章/讲义.excalidraw'), isNull);
+      final moved = await store.read('nas_1', '第一单元/讲义.excalidraw');
+      expect(moved?.content, '{"v":1}');
+      expect(moved?.baseEtag, 'etag-1');
+    });
   });
 
   group('WebDavClient HTTP operations', () {
@@ -229,6 +255,72 @@ void main() {
       expect(msg, contains('demo'));
       expect(await localFile.exists(), isFalse);
       expect(controller.tabs.any((t) => t.filePath == localFile.path), isFalse);
+    });
+
+    test('WebDavClient.move sends MOVE with Destination and Overwrite: F',
+        () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      final recorded = <({String method, String path, String? dest, String? overwrite})>[];
+
+      server.listen((req) async {
+        recorded.add((
+          method: req.method,
+          path: req.uri.path,
+          dest: req.headers.value('destination'),
+          overwrite: req.headers.value('overwrite'),
+        ));
+        await req.drain<void>();
+        if (req.uri.path.contains('exists')) {
+          req.response.statusCode = 412;
+        } else {
+          req.response.statusCode = 201;
+        }
+        await req.response.close();
+      });
+
+      final profile = WebDavProfile(
+        id: 'nas_move',
+        name: 'NAS',
+        baseUrl: 'http://127.0.0.1:${server.port}/slate',
+        username: 'teacher',
+        password: 'secret',
+      );
+      const client = WebDavClient(connectionTimeout: Duration(seconds: 3));
+
+      await client.move(
+        profile,
+        '第一章/旧文件.excalidraw',
+        '第一章/新文件.excalidraw',
+        isDirectory: false,
+      );
+      expect(recorded.last.method, 'MOVE');
+      expect(recorded.last.overwrite, 'F');
+      expect(
+        recorded.last.dest,
+        'http://127.0.0.1:${server.port}/slate/%E7%AC%AC%E4%B8%80%E7%AB%A0/%E6%96%B0%E6%96%87%E4%BB%B6.excalidraw',
+      );
+
+      await client.move(
+        profile,
+        '第一章',
+        '第一单元',
+        isDirectory: true,
+      );
+      expect(recorded.last.method, 'MOVE');
+      expect(recorded.last.path, '/slate/%E7%AC%AC%E4%B8%80%E7%AB%A0/');
+      expect(
+        recorded.last.dest,
+        'http://127.0.0.1:${server.port}/slate/%E7%AC%AC%E4%B8%80%E5%8D%95%E5%85%83/',
+      );
+
+      await expectLater(
+        client.move(profile, 'exists.excalidraw', 'other.excalidraw'),
+        throwsA(
+          isA<WebDavException>().having((e) => e.statusCode, 'statusCode', 412),
+        ),
+      );
     });
   });
 }

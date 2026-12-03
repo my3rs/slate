@@ -115,6 +115,9 @@ class LocalFileRepository {
     );
   }
 
+  /// Checks whether a local directory exists at [path].
+  Future<bool> directoryExists(String path) => Directory(path).exists();
+
   /// Lists subdirectories and supported Slate / SimpleMindMap files in [folderPath].
   Future<List<WorkspaceFileEntry>> listWorkspaceFiles(String folderPath) async {
     final dir = Directory(folderPath);
@@ -198,6 +201,76 @@ class LocalFileRepository {
     if (await file.exists()) {
       await file.delete();
     }
+  }
+
+  /// Renames a local document file at [oldPath] to [newBaseName], preserving
+  /// its known file extension. Returns the new full path.
+  Future<String> renameFile(String oldPath, String newBaseName) async {
+    final clean = newBaseName.trim();
+    if (clean.isEmpty ||
+        clean == '.' ||
+        clean == '..' ||
+        clean.contains('/') ||
+        clean.contains(r'\')) {
+      throw ArgumentError('文件名称无效');
+    }
+
+    final file = File(oldPath);
+    if (!await file.exists()) {
+      throw StateError('原文件不存在');
+    }
+
+    final trimmedOld = oldPath.replaceFirst(RegExp(r'[\\/]+$'), '');
+    final sepIdx = trimmedOld.lastIndexOf(RegExp(r'[\\/]'));
+    final parentPrefix = sepIdx < 0 ? '' : trimmedOld.substring(0, sepIdx + 1);
+    final oldFileName = sepIdx < 0 ? trimmedOld : trimmedOld.substring(sepIdx + 1);
+    final ext = extractKnownExtension(oldFileName);
+    final newPath = '$parentPrefix$clean$ext';
+
+    if (newPath == oldPath) return oldPath;
+
+    if (oldPath.toLowerCase() != newPath.toLowerCase() &&
+        await FileSystemEntity.type(newPath, followLinks: false) !=
+            FileSystemEntityType.notFound) {
+      throw StateError('文件「$clean」已存在');
+    }
+
+    await file.rename(newPath);
+    return newPath;
+  }
+
+  /// Renames a local subdirectory at [oldPath] to [newFolderName].
+  /// Returns the new full directory path.
+  Future<String> renameDirectory(String oldPath, String newFolderName) async {
+    final clean = newFolderName.trim();
+    if (clean.isEmpty ||
+        clean == '.' ||
+        clean == '..' ||
+        clean.contains('/') ||
+        clean.contains(r'\')) {
+      throw ArgumentError('文件夹名称无效');
+    }
+
+    final trimmedOld = oldPath.replaceFirst(RegExp(r'[\\/]+$'), '');
+    final dir = Directory(trimmedOld);
+    if (!await dir.exists()) {
+      throw StateError('原文件夹不存在');
+    }
+
+    final sepIdx = trimmedOld.lastIndexOf(RegExp(r'[\\/]'));
+    final parentPrefix = sepIdx < 0 ? '' : trimmedOld.substring(0, sepIdx + 1);
+    final newPath = '$parentPrefix$clean';
+
+    if (newPath == trimmedOld) return trimmedOld;
+
+    if (trimmedOld.toLowerCase() != newPath.toLowerCase() &&
+        await FileSystemEntity.type(newPath, followLinks: false) !=
+            FileSystemEntityType.notFound) {
+      throw StateError('文件夹「$clean」已存在');
+    }
+
+    await dir.rename(newPath);
+    return newPath;
   }
 
   /// Opens a native save dialog for a document and ensures proper extension.
@@ -350,7 +423,8 @@ class LocalFileRepository {
     return '$path.slate.mm.json';
   }
 
-  static String stripKnownExtension(String fileName) {
+  static String extractKnownExtension(String fileName) {
+    final lower = fileName.toLowerCase();
     for (final ext in const <String>[
       '.slate.mm.json',
       '.excalidraw',
@@ -358,9 +432,17 @@ class LocalFileRepository {
       '.smm',
       '.json',
     ]) {
-      if (fileName.toLowerCase().endsWith(ext)) {
-        return fileName.substring(0, fileName.length - ext.length);
+      if (lower.endsWith(ext)) {
+        return fileName.substring(fileName.length - ext.length);
       }
+    }
+    return '';
+  }
+
+  static String stripKnownExtension(String fileName) {
+    final ext = extractKnownExtension(fileName);
+    if (ext.isNotEmpty) {
+      return fileName.substring(0, fileName.length - ext.length);
     }
     return fileName;
   }

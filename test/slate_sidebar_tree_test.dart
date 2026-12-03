@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:slate/core/models/document_type.dart';
@@ -7,13 +10,87 @@ import 'package:slate/features/workspace/widgets/slate_sidebar.dart';
 import 'package:slate/features/workspace/workspace_controller.dart';
 
 class _FakeLocalFileRepository extends LocalFileRepository {
-  const _FakeLocalFileRepository(this.entriesByFolder);
+  _FakeLocalFileRepository(this.entriesByFolder);
 
   final Map<String, List<WorkspaceFileEntry>> entriesByFolder;
 
   @override
+  Future<bool> directoryExists(String path) async =>
+      entriesByFolder.containsKey(path);
+
+  @override
   Future<List<WorkspaceFileEntry>> listWorkspaceFiles(String folderPath) async {
     return entriesByFolder[folderPath] ?? const <WorkspaceFileEntry>[];
+  }
+
+  @override
+  Future<String> renameFile(String oldPath, String newBaseName) async {
+    final sepIdx = oldPath.lastIndexOf('/');
+    final parent = oldPath.substring(0, sepIdx);
+    final oldFileName = oldPath.substring(sepIdx + 1);
+    final ext = LocalFileRepository.extractKnownExtension(oldFileName);
+    final newPath = '$parent/$newBaseName$ext';
+
+    final list = entriesByFolder[parent];
+    if (list != null) {
+      entriesByFolder[parent] = list.map((e) {
+        if (e.path != oldPath) return e;
+        return WorkspaceFileEntry(
+          path: newPath,
+          name: newBaseName,
+          type: e.type,
+          modifiedAt: e.modifiedAt,
+        );
+      }).toList();
+    }
+    return newPath;
+  }
+
+  @override
+  Future<String> renameDirectory(String oldPath, String newFolderName) async {
+    final sepIdx = oldPath.lastIndexOf('/');
+    final parent = oldPath.substring(0, sepIdx);
+    final newPath = '$parent/$newFolderName';
+
+    final parentList = entriesByFolder[parent];
+    if (parentList != null) {
+      entriesByFolder[parent] = parentList.map((e) {
+        if (e.path != oldPath) return e;
+        return WorkspaceFileEntry(
+          path: newPath,
+          name: newFolderName,
+          isDirectory: true,
+          modifiedAt: e.modifiedAt,
+        );
+      }).toList();
+    }
+
+    final updatedMap = <String, List<WorkspaceFileEntry>>{};
+    for (final item in entriesByFolder.entries) {
+      String remap(String p) {
+        if (p == oldPath) return newPath;
+        if (p.startsWith('$oldPath/')) {
+          return '$newPath${p.substring(oldPath.length)}';
+        }
+        return p;
+      }
+
+      updatedMap[remap(item.key)] = item.value
+          .map(
+            (e) => WorkspaceFileEntry(
+              path: remap(e.path),
+              name: e.name,
+              type: e.type,
+              isDirectory: e.isDirectory,
+              modifiedAt: e.modifiedAt,
+            ),
+          )
+          .toList();
+    }
+    entriesByFolder
+      ..clear()
+      ..addAll(updatedMap);
+    return newPath;
   }
 }
 
@@ -140,6 +217,150 @@ void main() {
         expect(find.text('子目录'), findsNothing);
         expect(find.text('课程导图'), findsNothing);
         expect(find.text('练习题'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'renames local folders and files via context menu and keeps folder expanded',
+      (tester) async {
+        final now = DateTime(2026, 12, 2);
+        final repo = _FakeLocalFileRepository(<String, List<WorkspaceFileEntry>>{
+          '/root': <WorkspaceFileEntry>[
+            WorkspaceFileEntry(
+              path: '/root/第一章',
+              name: '第一章',
+              isDirectory: true,
+              modifiedAt: now,
+            ),
+          ],
+          '/root/第一章': <WorkspaceFileEntry>[
+            WorkspaceFileEntry(
+              path: '/root/第一章/课程导图.slate.mm.json',
+              name: '课程导图',
+              type: DocumentType.mindmap,
+              modifiedAt: now,
+            ),
+          ],
+        });
+
+        final controller = WorkspaceController(
+          fileRepository: repo,
+          enableAutoSaveTimer: false,
+          loadPersistedState: false,
+        );
+        addTearDown(controller.dispose);
+        await controller.setWorkspaceFolderPath('/root');
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: SlateTheme.light(),
+            home: Scaffold(
+              body: SizedBox(
+                width: 260,
+                child: ListenableBuilder(
+                  listenable: controller,
+                  builder: (context, _) => SlateSidebar(
+                    workspace: controller,
+                    onOpenFilePath: (_) {},
+                    onOpenRemoteEntry: (_) {},
+                    onSyncPendingRemote: () {},
+                    onOpenSettings: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Expand '第一章' first.
+        await tester.tap(find.text('第一章'));
+        await tester.pumpAndSettle();
+        expect(find.text('课程导图'), findsOneWidget);
+
+        // Right-click file '课程导图' -> rename to '新导图'.
+        await tester.tap(find.text('课程导图'), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('重命名'));
+        await tester.pumpAndSettle();
+        expect(find.text('重命名文件'), findsOneWidget);
+        expect(find.text('.slate.mm.json'), findsOneWidget);
+
+        await tester.enterText(find.byType(TextField), '新导图');
+        await tester.tap(find.widgetWithText(FilledButton, '重命名'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('新导图'), findsOneWidget);
+        expect(find.text('课程导图'), findsNothing);
+
+        // Right-click folder '第一章' -> rename to '第一单元'.
+        await tester.tap(find.text('第一章'), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('重命名'));
+        await tester.pumpAndSettle();
+        expect(find.text('重命名文件夹'), findsOneWidget);
+
+        await tester.enterText(find.byType(TextField), '第一单元');
+        await tester.tap(find.widgetWithText(FilledButton, '重命名'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('第一单元'), findsOneWidget);
+        expect(find.text('第一章'), findsNothing);
+        // Folder stays expanded and child file remains visible.
+        expect(find.text('新导图'), findsOneWidget);
+
+        // Drain the 2s toast auto-dismiss timer before test teardown.
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pumpAndSettle();
+      },
+    );
+
+    test(
+      'WorkspaceController renames local files and folders on disk and updates open tabs',
+      () async {
+        final tempDir =
+            await Directory.systemTemp.createTemp('slate_disk_rename_test');
+        addTearDown(() async {
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+
+        final sep = Platform.pathSeparator;
+        final chapterDir = Directory('${tempDir.path}$sep第一章');
+        await chapterDir.create();
+        final mindmapFile =
+            File('${chapterDir.path}$sep课程导图.slate.mm.json');
+        await mindmapFile.writeAsString('{"format":"slate-mindmap","payload":{}}');
+
+        final controller = WorkspaceController(
+          enableAutoSaveTimer: false,
+          loadPersistedState: false,
+        );
+        addTearDown(controller.dispose);
+        await controller.setWorkspaceFolderPath(tempDir.path);
+        await controller.toggleLocalFolderExpanded(chapterDir.path);
+        await controller.openFileAtPath(mindmapFile.path);
+
+        final fileMsg =
+            await controller.renameLocalFile(mindmapFile.path, '新导图');
+        expect(fileMsg, contains('新导图'));
+        final renamedFilePath = '${chapterDir.path}$sep新导图.slate.mm.json';
+        expect(await File(renamedFilePath).exists(), isTrue);
+        expect(await mindmapFile.exists(), isFalse);
+        expect(controller.activeTab?.title, '新导图');
+        expect(controller.activeTab?.filePath, renamedFilePath);
+
+        final folderMsg =
+            await controller.renameLocalFolder(chapterDir.path, '第一单元');
+        expect(folderMsg, contains('第一单元'));
+        final renamedDirPath = '${tempDir.path}$sep第一单元';
+        final movedFilePath = '$renamedDirPath$sep新导图.slate.mm.json';
+        expect(await Directory(renamedDirPath).exists(), isTrue);
+        expect(await chapterDir.exists(), isFalse);
+        expect(controller.isLocalFolderExpanded(renamedDirPath), isTrue);
+        expect(controller.activeTab?.filePath, movedFilePath);
+        expect(controller.recentFilePaths, contains(movedFilePath));
       },
     );
   });

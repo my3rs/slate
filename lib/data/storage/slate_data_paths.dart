@@ -50,6 +50,8 @@ class SlateDataPaths {
   File? get workspaceStateFile => _childFile('workspace_state.json');
   File? get remoteEndpointsFile => _childFile('remote_endpoints.json');
   File? get credentialVaultFile => _childFile('vault.enc');
+  File? get whiteboardLibraryFile =>
+      _childFile('whiteboard_library.excalidrawlib');
   Directory? get remoteCacheDir => _childDir('remote_cache');
 
   /// Device-local files that always stay on the current machine (`~/.slate/` or
@@ -112,6 +114,7 @@ class SlateDataPaths {
         'workspace_state.json',
         'remote_endpoints.json',
         'vault.enc',
+        'whiteboard_library.excalidrawlib',
       ]) {
         final src = File('${previousDir.path}$sep$fileName');
         final dst = File('${dir.path}$sep$fileName');

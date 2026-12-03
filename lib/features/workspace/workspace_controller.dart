@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/document_type.dart';
@@ -16,6 +17,7 @@ import '../../data/remote/webdav_config.dart';
 import '../../data/storage/local_file_repository.dart';
 import '../../data/storage/recent_files_store.dart';
 import '../../data/storage/slate_data_paths.dart';
+import '../../data/storage/whiteboard_library_store.dart';
 
 typedef DocumentSerializer = String Function();
 
@@ -65,6 +67,7 @@ class WorkspaceController extends ChangeNotifier {
     RemoteCacheStore? remoteCacheStore,
     CredentialVault? credentialVault,
     TrustedDeviceStore? trustedDeviceStore,
+    WhiteboardLibraryStore? whiteboardLibraryStore,
     Duration autoSaveInterval = const Duration(seconds: 30),
     bool enableAutoSaveTimer = true,
     bool loadPersistedState = true,
@@ -74,7 +77,10 @@ class WorkspaceController extends ChangeNotifier {
         _webdavProfileStore = webdavProfileStore ?? const WebDavProfileStore(),
         _remoteCacheStore = remoteCacheStore ?? const RemoteCacheStore(),
         _credentialVault = credentialVault ?? CredentialVault(),
-        _trustedDeviceStore = trustedDeviceStore ?? TrustedDeviceStore() {
+        _trustedDeviceStore = trustedDeviceStore ?? TrustedDeviceStore(),
+        _whiteboardLibrary =
+            whiteboardLibraryStore ?? WhiteboardLibraryStore(),
+        _ownsWhiteboardLibrary = whiteboardLibraryStore == null {
     _tabs.add(_createUntitledDocument(DocumentType.whiteboard));
     if (enableAutoSaveTimer) {
       _autoSaveTimer = Timer.periodic(autoSaveInterval, (_) => _runAutoSave());
@@ -91,6 +97,8 @@ class WorkspaceController extends ChangeNotifier {
   final RemoteCacheStore _remoteCacheStore;
   final CredentialVault _credentialVault;
   final TrustedDeviceStore _trustedDeviceStore;
+  final WhiteboardLibraryStore _whiteboardLibrary;
+  final bool _ownsWhiteboardLibrary;
 
   final List<TabDocument> _tabs = <TabDocument>[];
   final Map<String, DocumentSerializer> _serializers =
@@ -108,7 +116,10 @@ class WorkspaceController extends ChangeNotifier {
   int _sequence = 0;
   int _activeIndex = 0;
   ThemeMode _themeMode = ThemeMode.light;
+  final ValueNotifier<ThemeMode> _themeModeNotifier =
+      ValueNotifier<ThemeMode>(ThemeMode.light);
   bool _isPresentationMode = false;
+  bool _isWhiteboardLibraryOpen = false;
   bool _isSidebarOpen = false;
   bool _sidebarOpenByDefault = false;
   double _sidebarWidth = defaultSidebarWidth;
@@ -145,7 +156,10 @@ class WorkspaceController extends ChangeNotifier {
   TabDocument? get activeTab =>
       _tabs.isEmpty ? null : _tabs[_activeIndex.clamp(0, _tabs.length - 1)];
   ThemeMode get themeMode => _themeMode;
+  ValueListenable<ThemeMode> get themeModeListenable => _themeModeNotifier;
   bool get isPresentationMode => _isPresentationMode;
+  bool get isWhiteboardLibraryOpen => _isWhiteboardLibraryOpen;
+  WhiteboardLibraryStore get whiteboardLibrary => _whiteboardLibrary;
   bool get isSidebarOpen => _isSidebarOpen;
   bool get sidebarOpenByDefault => _sidebarOpenByDefault;
   double get sidebarWidth => _sidebarWidth;
@@ -223,6 +237,10 @@ class WorkspaceController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _autoSaveTimer?.cancel();
+    _themeModeNotifier.dispose();
+    if (_ownsWhiteboardLibrary) {
+      _whiteboardLibrary.dispose();
+    }
     super.dispose();
   }
 
@@ -397,12 +415,14 @@ class WorkspaceController extends ChangeNotifier {
   void setThemeMode(ThemeMode mode) {
     if (_themeMode == mode) return;
     _themeMode = mode;
+    _themeModeNotifier.value = mode;
     notifyListeners();
   }
 
   void toggleThemeMode(Brightness currentBrightness) {
     _themeMode =
         currentBrightness == Brightness.dark ? ThemeMode.light : ThemeMode.dark;
+    _themeModeNotifier.value = _themeMode;
     notifyListeners();
   }
 
@@ -740,6 +760,139 @@ class WorkspaceController extends ChangeNotifier {
     }
     await refreshRemoteFiles();
     return '已删除远端文件「${entry.name}」';
+  }
+
+  /// Renames a remote file on the active WebDAV server, moves its local cache,
+  /// updates any open tab referencing it, and refreshes the remote list.
+  Future<String> renameRemoteFile(
+    WebDavRemoteEntry entry,
+    String newBaseName,
+  ) async {
+    final profile = activeWebdavProfile;
+    if (profile == null) {
+      throw const WebDavException('请先配置 WebDAV 连接');
+    }
+    if (entry.isDirectory) {
+      throw const WebDavException('目标不是文件');
+    }
+    final clean = newBaseName.trim();
+    if (clean.isEmpty ||
+        clean == '.' ||
+        clean == '..' ||
+        clean.contains('/') ||
+        clean.contains(r'\')) {
+      throw const WebDavException('文件名称无效');
+    }
+
+    final cleanOld = _trimRemoteSlashes(entry.relativePath);
+    final slashIdx = cleanOld.lastIndexOf('/');
+    final parent = slashIdx == -1 ? '' : cleanOld.substring(0, slashIdx);
+    final oldFileName =
+        slashIdx == -1 ? cleanOld : cleanOld.substring(slashIdx + 1);
+    final ext = LocalFileRepository.extractKnownExtension(oldFileName);
+    final newFileName = '$clean$ext';
+    final newRelPath = parent.isEmpty ? newFileName : '$parent/$newFileName';
+
+    if (newRelPath == cleanOld) {
+      return '文件名未更改';
+    }
+
+    await _webdavClient.move(
+      profile,
+      cleanOld,
+      newRelPath,
+      isDirectory: false,
+    );
+    await _remoteCacheStore.rename(profile.id, cleanOld, newRelPath);
+
+    for (var i = 0; i < _tabs.length; i++) {
+      final tab = _tabs[i];
+      if (tab.remoteProfileId == profile.id && tab.remotePath == cleanOld) {
+        _tabs[i] = tab.copyWith(
+          title: clean,
+          remotePath: newRelPath,
+        );
+      }
+    }
+    notifyListeners();
+    await refreshRemoteFiles();
+    return '已重命名为「$clean」';
+  }
+
+  /// Renames a remote folder on the active WebDAV server, updates cached
+  /// entries, expanded folder state, and any open tabs inside it.
+  Future<String> renameRemoteFolder(
+    WebDavRemoteEntry entry,
+    String newFolderName,
+  ) async {
+    final profile = activeWebdavProfile;
+    if (profile == null) {
+      throw const WebDavException('请先配置 WebDAV 连接');
+    }
+    if (!entry.isDirectory) {
+      throw const WebDavException('目标不是文件夹');
+    }
+    final clean = newFolderName.trim();
+    if (clean.isEmpty ||
+        clean == '.' ||
+        clean == '..' ||
+        clean.contains('/') ||
+        clean.contains(r'\')) {
+      throw const WebDavException('文件夹名称无效');
+    }
+
+    final cleanOld = _trimRemoteSlashes(entry.relativePath);
+    final slashIdx = cleanOld.lastIndexOf('/');
+    final parent = slashIdx == -1 ? '' : cleanOld.substring(0, slashIdx);
+    final newRelPath = parent.isEmpty ? clean : '$parent/$clean';
+
+    if (newRelPath == cleanOld) {
+      return '文件夹名未更改';
+    }
+
+    await _webdavClient.move(
+      profile,
+      cleanOld,
+      newRelPath,
+      isDirectory: true,
+    );
+    await _remoteCacheStore.renamePrefix(profile.id, cleanOld, newRelPath);
+
+    final remappedSubPath = _remapRemotePath(_remoteSubPath, cleanOld, newRelPath);
+    if (remappedSubPath != null) {
+      _remoteSubPath = remappedSubPath;
+    }
+
+    final remappedExpanded = <String>{};
+    for (final path in _expandedRemoteFolders) {
+      remappedExpanded.add(_remapRemotePath(path, cleanOld, newRelPath) ?? path);
+    }
+    _expandedRemoteFolders
+      ..clear()
+      ..addAll(remappedExpanded);
+
+    final remappedChildren = <String, List<WebDavRemoteEntry>>{};
+    for (final item in _remoteFolderChildren.entries) {
+      final key = _remapRemotePath(item.key, cleanOld, newRelPath) ?? item.key;
+      remappedChildren[key] = item.value;
+    }
+    _remoteFolderChildren
+      ..clear()
+      ..addAll(remappedChildren);
+
+    for (var i = 0; i < _tabs.length; i++) {
+      final tab = _tabs[i];
+      if (tab.remoteProfileId == profile.id && tab.remotePath != null) {
+        final remapped =
+            _remapRemotePath(tab.remotePath!, cleanOld, newRelPath);
+        if (remapped != null) {
+          _tabs[i] = tab.copyWith(remotePath: remapped);
+        }
+      }
+    }
+    notifyListeners();
+    await refreshRemoteFiles();
+    return '已重命名为「$clean」';
   }
 
   Future<void> refreshRemoteFiles() async {
@@ -1256,35 +1409,59 @@ class WorkspaceController extends ChangeNotifier {
     return '已导出 SimpleMindMap：$fileName';
   }
 
-  Future<String?> importWhiteboardLibrary() async {
-    final tab = activeTab;
-    if (tab == null || tab.type != DocumentType.whiteboard) return null;
-    final importer = _viewActions[tab.id]?.importLibrary;
-    if (importer == null) return null;
+  void toggleWhiteboardLibrary() {
+    setWhiteboardLibraryOpen(!_isWhiteboardLibraryOpen);
+  }
 
+  void setWhiteboardLibraryOpen(bool value) {
+    if (_isWhiteboardLibraryOpen == value) return;
+    _isWhiteboardLibraryOpen = value;
+    notifyListeners();
+  }
+
+  Future<String?> importWhiteboardLibrary() async {
     final picked = await _fileRepository.pickAndReadLibraryFile();
     if (picked == null) return null;
 
-    importer(picked.content, picked.fileName);
-    return '已导入素材库：${picked.fileName}';
+    final count = await _whiteboardLibrary.importFromContent(
+      picked.content,
+      picked.fileName,
+    );
+    if (count == 0) {
+      return '未在 ${picked.fileName} 中找到有效素材';
+    }
+    _isWhiteboardLibraryOpen = true;
+    notifyListeners();
+    return '已导入 $count 个素材（${picked.fileName}）';
   }
 
-  Future<String?> exportWhiteboardLibrary() async {
-    final tab = activeTab;
-    if (tab == null || tab.type != DocumentType.whiteboard) return null;
-    final exporter = _viewActions[tab.id]?.exportLibrary;
-    if (exporter == null) return null;
+  Future<String?> exportWhiteboardLibrary({
+    Set<String>? itemIds,
+    String? suggestedName,
+  }) async {
+    final targetCount = itemIds == null
+        ? _whiteboardLibrary.length
+        : _whiteboardLibrary.items
+            .where((item) => itemIds.contains(item.id))
+            .length;
+    if (targetCount == 0) {
+      throw StateError('当前素材库为空，暂无可导出的素材');
+    }
 
+    final baseName = (suggestedName != null && suggestedName.trim().isNotEmpty)
+        ? suggestedName.trim()
+        : (activeTab?.title ?? 'Slate素材库');
     final path = await _fileRepository.pickExportPath(
       dialogTitle: '导出白板素材库 (.excalidrawlib)',
-      suggestedFileName: '${tab.title}.excalidrawlib',
+      suggestedFileName: '$baseName.excalidrawlib',
       extension: 'excalidrawlib',
     );
     if (path == null) return null;
 
-    final libContent = exporter();
+    final libContent = _whiteboardLibrary.exportContent(itemIds: itemIds);
     await _fileRepository.writeAtomic(path, libContent);
-    return '已导出素材库：${path.split(RegExp(r'[\\/]')).last}';
+    final fileName = path.split(RegExp(r'[\\/]')).last;
+    return '已导出 $targetCount 个素材至 $fileName';
   }
 
   Future<void> bindWorkspaceFolder() async {
@@ -1385,6 +1562,139 @@ class WorkspaceController extends ChangeNotifier {
     return '已删除文件「$displayName」';
   }
 
+  /// Renames a local file on disk, updates recent files and any open tab
+  /// referencing it, and refreshes the workspace file list.
+  Future<String> renameLocalFile(String oldPath, String newBaseName) async {
+    final newPath = await _fileRepository.renameFile(oldPath, newBaseName);
+    final newFileName = newPath.split(RegExp(r'[\\/]')).last;
+    final displayName = LocalFileRepository.stripKnownExtension(newFileName);
+
+    if (newPath == oldPath) {
+      return '文件名未更改';
+    }
+
+    if (_recentFilePaths.contains(oldPath)) {
+      final updated = <String>[];
+      for (final p in _recentFilePaths) {
+        final next = p == oldPath ? newPath : p;
+        if (!updated.contains(next)) {
+          updated.add(next);
+        }
+      }
+      _recentFilePaths = updated;
+      unawaited(_persistState());
+    }
+
+    for (var i = 0; i < _tabs.length; i++) {
+      final tab = _tabs[i];
+      if (tab.filePath == oldPath) {
+        _tabs[i] = tab.copyWith(
+          title: displayName,
+          filePath: newPath,
+        );
+      }
+    }
+    notifyListeners();
+    await refreshWorkspaceFiles();
+    return '已重命名为「$displayName」';
+  }
+
+  /// Renames a local folder on disk, updates expanded folder state, recent
+  /// files, and any open tabs inside it, and refreshes the workspace tree.
+  Future<String> renameLocalFolder(String oldPath, String newFolderName) async {
+    final newPath =
+        await _fileRepository.renameDirectory(oldPath, newFolderName);
+    final displayName = newPath.split(RegExp(r'[\\/]')).last;
+
+    if (newPath == oldPath.replaceFirst(RegExp(r'[\\/]+$'), '')) {
+      return '文件夹名未更改';
+    }
+
+    final remappedExpanded = <String>{};
+    for (final p in _expandedLocalFolders) {
+      remappedExpanded.add(_remapLocalPath(p, oldPath, newPath) ?? p);
+    }
+    _expandedLocalFolders
+      ..clear()
+      ..addAll(remappedExpanded);
+
+    final remappedChildren = <String, List<WorkspaceFileEntry>>{};
+    for (final item in _localFolderChildren.entries) {
+      final key = _remapLocalPath(item.key, oldPath, newPath) ?? item.key;
+      remappedChildren[key] = item.value;
+    }
+    _localFolderChildren
+      ..clear()
+      ..addAll(remappedChildren);
+
+    var recentChanged = false;
+    final updatedRecent = <String>[];
+    for (final p in _recentFilePaths) {
+      final remapped = _remapLocalPath(p, oldPath, newPath);
+      if (remapped != null) {
+        recentChanged = true;
+      }
+      final next = remapped ?? p;
+      if (!updatedRecent.contains(next)) {
+        updatedRecent.add(next);
+      }
+    }
+    if (recentChanged) {
+      _recentFilePaths = updatedRecent;
+      unawaited(_persistState());
+    }
+
+    for (var i = 0; i < _tabs.length; i++) {
+      final tab = _tabs[i];
+      if (tab.filePath != null) {
+        final remapped = _remapLocalPath(tab.filePath!, oldPath, newPath);
+        if (remapped != null) {
+          _tabs[i] = tab.copyWith(filePath: remapped);
+        }
+      }
+    }
+    notifyListeners();
+    await refreshWorkspaceFiles();
+    return '已重命名为「$displayName」';
+  }
+
+  static String _trimRemoteSlashes(String path) {
+    var cleaned = path.trim();
+    while (cleaned.startsWith('/')) {
+      cleaned = cleaned.substring(1);
+    }
+    while (cleaned.endsWith('/')) {
+      cleaned = cleaned.substring(0, cleaned.length - 1);
+    }
+    return cleaned;
+  }
+
+  static String? _remapLocalPath(
+    String path,
+    String oldDirPath,
+    String newDirPath,
+  ) {
+    final trimmedOld = oldDirPath.replaceFirst(RegExp(r'[\\/]+$'), '');
+    final trimmedNew = newDirPath.replaceFirst(RegExp(r'[\\/]+$'), '');
+    if (path == trimmedOld) return trimmedNew;
+    if (path.startsWith('$trimmedOld/') || path.startsWith('$trimmedOld\\')) {
+      return '$trimmedNew${path.substring(trimmedOld.length)}';
+    }
+    return null;
+  }
+
+  static String? _remapRemotePath(
+    String path,
+    String oldDirRelPath,
+    String newDirRelPath,
+  ) {
+    if (path == oldDirRelPath) return newDirRelPath;
+    if (path.startsWith('$oldDirRelPath/')) {
+      return '$newDirRelPath${path.substring(oldDirRelPath.length)}';
+    }
+    return null;
+  }
+
   Future<void> refreshWorkspaceFiles() async {
     final folder = _currentLocalDirPath;
     if (folder == null || folder.isEmpty) {
@@ -1398,7 +1708,7 @@ class WorkspaceController extends ChangeNotifier {
     _workspaceFiles = await _fileRepository.listWorkspaceFiles(folder);
     final expandedSnapshot = _expandedLocalFolders.toList(growable: false);
     for (final path in expandedSnapshot) {
-      if (await Directory(path).exists()) {
+      if (await _fileRepository.directoryExists(path)) {
         _localFolderChildren[path] =
             await _fileRepository.listWorkspaceFiles(path);
       } else {
@@ -1441,6 +1751,8 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> _loadPersistedState() async {
+    await _whiteboardLibrary.load();
+    if (_disposed) return;
     final persisted = await _recentFilesStore.load();
     if (_disposed) return;
     _workspaceFolderPath = persisted.workspaceFolderPath;

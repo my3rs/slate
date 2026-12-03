@@ -117,6 +117,57 @@ class RemoteCacheStore {
     }
   }
 
+  /// Moves a cached remote file entry from [oldRelativePath] to [newRelativePath].
+  Future<void> rename(
+    String profileId,
+    String oldRelativePath,
+    String newRelativePath,
+  ) async {
+    if (oldRelativePath == newRelativePath) return;
+    final cached = await read(profileId, oldRelativePath);
+    if (cached == null) return;
+    await write(
+      profileId: profileId,
+      relativePath: newRelativePath,
+      content: cached.content,
+      baseEtag: cached.baseEtag,
+      pendingSync: cached.pendingSync,
+    );
+    await delete(profileId, oldRelativePath);
+  }
+
+  /// Moves all cached remote file entries under [oldPrefix]/ to [newPrefix]/.
+  Future<void> renamePrefix(
+    String profileId,
+    String oldPrefix,
+    String newPrefix,
+  ) async {
+    if (oldPrefix == newPrefix) return;
+    final dir = _resolveProfileDir(profileId);
+    if (dir == null || !await dir.exists()) return;
+
+    final matches = <String>[];
+    await for (final entity in dir.list(followLinks: false)) {
+      if (entity is! File || !entity.path.endsWith('.meta.json')) continue;
+      try {
+        final decoded = jsonDecode(await entity.readAsString(encoding: utf8));
+        if (decoded is Map<String, dynamic>) {
+          final relPath = decoded['relativePath'] as String?;
+          if (relPath != null && relPath.startsWith('$oldPrefix/')) {
+            matches.add(relPath);
+          }
+        }
+      } catch (_) {
+        // Ignore unreadable metadata files.
+      }
+    }
+
+    for (final oldRelPath in matches) {
+      final suffix = oldRelPath.substring(oldPrefix.length);
+      await rename(profileId, oldRelPath, '$newPrefix$suffix');
+    }
+  }
+
   Future<void> _writeAtomic(File target, String content) async {
     final tmp = File('${target.path}.${DateTime.now().microsecondsSinceEpoch}.tmp');
     await tmp.writeAsString(content, encoding: utf8, flush: true);

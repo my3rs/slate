@@ -471,6 +471,94 @@ class WebDavClient {
     return response;
   }
 
+  /// Renames/moves a remote file or directory on the WebDAV server via `MOVE`.
+  Future<void> move(
+    WebDavProfile profile,
+    String oldRelativePath,
+    String newRelativePath, {
+    bool isDirectory = false,
+  }) async {
+    final cleanOld = _trimSlashes(oldRelativePath);
+    final cleanNew = _trimSlashes(newRelativePath);
+    final kind = isDirectory ? '文件夹' : '文件';
+    if (cleanOld.isEmpty || cleanNew.isEmpty) {
+      throw WebDavException('$kind路径无效');
+    }
+    if (cleanOld == cleanNew) return;
+
+    final sourceUri = isDirectory
+        ? resolveDirectoryUri(profile, cleanOld)
+        : resolveRemoteUri(profile, cleanOld);
+    final destUri = isDirectory
+        ? resolveDirectoryUri(profile, cleanNew)
+        : resolveRemoteUri(profile, cleanNew);
+
+    final client = _createHttpClient(profile);
+    try {
+      var response = await _sendMove(client, sourceUri, destUri, profile);
+
+      if (_isRedirect(response.statusCode)) {
+        final loc = response.headers.value(HttpHeaders.locationHeader);
+        if (loc != null && loc.isNotEmpty) {
+          response = await _sendMove(
+            client,
+            sourceUri.resolve(loc),
+            destUri,
+            profile,
+          );
+        }
+      }
+
+      if (response.statusCode == 412) {
+        throw WebDavException('目标$kind已存在', statusCode: 412);
+      }
+      if (response.statusCode == 404) {
+        throw WebDavException('原远端$kind不存在', statusCode: 404);
+      }
+      if (response.statusCode == 401) {
+        if (profile.username.isNotEmpty && profile.password.isEmpty) {
+          throw const WebDavException(
+            '当前会话尚未输入 WebDAV 密码，请在「设置 → 编辑节点」中重新填写密码',
+            statusCode: 401,
+          );
+        }
+        throw const WebDavException(
+          '认证失败，请检查账号密码或 WebDAV 写入权限',
+          statusCode: 401,
+        );
+      }
+      if (response.statusCode == 403) {
+        throw WebDavException(
+          '无权重命名远端$kind，请检查目录写入权限',
+          statusCode: 403,
+        );
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw WebDavException('重命名远端$kind失败', statusCode: response.statusCode);
+      }
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<HttpClientResponse> _sendMove(
+    HttpClient client,
+    Uri sourceUri,
+    Uri destinationUri,
+    WebDavProfile profile,
+  ) async {
+    final request =
+        await client.openUrl('MOVE', sourceUri).timeout(connectionTimeout);
+    request.followRedirects = false;
+    _applyAuthHeaders(request, profile);
+    request.headers.set('Destination', destinationUri.toString());
+    request.headers.set('Overwrite', 'F');
+    request.contentLength = 0;
+    final response = await request.close().timeout(connectionTimeout);
+    await response.drain<void>().timeout(connectionTimeout);
+    return response;
+  }
+
   static bool _isRedirect(int statusCode) {
     return statusCode == 301 ||
         statusCode == 302 ||
