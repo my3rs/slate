@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:flutter/physics.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models/document_type.dart';
@@ -31,7 +33,7 @@ enum _SidebarFolderMenuAction {
 
 /// Unified docked M3E navigation side panel extending all the way to the top
 /// edge of the frameless window.
-class SlateSidebar extends StatelessWidget {
+class SlateSidebar extends StatefulWidget {
   const SlateSidebar({
     super.key,
     required this.workspace,
@@ -48,6 +50,96 @@ class SlateSidebar extends StatelessWidget {
   final VoidCallback onSyncPendingRemote;
   final VoidCallback onOpenSettings;
   final bool showTrafficLightHeader;
+
+  @override
+  State<SlateSidebar> createState() => _SlateSidebarState();
+}
+
+class _SlateSidebarState extends State<SlateSidebar>
+    with SingleTickerProviderStateMixin {
+  static const Duration _listRevealDuration = Duration(milliseconds: 340);
+
+  late final AnimationController _listRevealController;
+  bool _isLocalRefreshing = false;
+  bool _wasRemoteLoading = false;
+  int _revealEpoch = 0;
+
+  WorkspaceController get workspace => widget.workspace;
+  ValueChanged<String> get onOpenFilePath => widget.onOpenFilePath;
+  ValueChanged<WebDavRemoteEntry> get onOpenRemoteEntry =>
+      widget.onOpenRemoteEntry;
+  VoidCallback get onSyncPendingRemote => widget.onSyncPendingRemote;
+  VoidCallback get onOpenSettings => widget.onOpenSettings;
+  bool get showTrafficLightHeader => widget.showTrafficLightHeader;
+
+  @override
+  void initState() {
+    super.initState();
+    _listRevealController = AnimationController(
+      vsync: this,
+      duration: _listRevealDuration,
+      value: 1.0,
+    );
+    _wasRemoteLoading = widget.workspace.isRemoteLoading;
+    widget.workspace.addListener(_handleWorkspaceChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant SlateSidebar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.workspace != widget.workspace) {
+      oldWidget.workspace.removeListener(_handleWorkspaceChanged);
+      _wasRemoteLoading = widget.workspace.isRemoteLoading;
+      widget.workspace.addListener(_handleWorkspaceChanged);
+    }
+  }
+
+  void _handleWorkspaceChanged() {
+    final isRemoteLoading = widget.workspace.isRemoteLoading;
+    if (_wasRemoteLoading && !isRemoteLoading) {
+      _triggerListReveal();
+    }
+    _wasRemoteLoading = isRemoteLoading;
+  }
+
+  void _triggerListReveal() {
+    if (!mounted) return;
+    _revealEpoch++;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _listRevealController.value = 1.0;
+      return;
+    }
+    _listRevealController.forward(from: 0.0);
+  }
+
+  Future<void> _handleRefresh({required bool isWebDav}) async {
+    if (isWebDav) {
+      final epochBefore = _revealEpoch;
+      await workspace.refreshRemoteFiles();
+      if (mounted && _revealEpoch == epochBefore) {
+        _triggerListReveal();
+      }
+      return;
+    }
+
+    if (_isLocalRefreshing) return;
+    setState(() => _isLocalRefreshing = true);
+    try {
+      await workspace.refreshWorkspaceFiles();
+    } finally {
+      if (mounted) {
+        setState(() => _isLocalRefreshing = false);
+        _triggerListReveal();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.workspace.removeListener(_handleWorkspaceChanged);
+    _listRevealController.dispose();
+    super.dispose();
+  }
 
   Future<void> _handleCreateAction(
     BuildContext context,
@@ -384,7 +476,8 @@ class SlateSidebar extends StatelessWidget {
     final bool showCreate;
     final bool canCreateFolder;
     final bool showRefresh;
-    final VoidCallback? onRefresh;
+    final bool isRefreshing;
+    final Future<void> Function()? onRefresh;
 
     if (isWebDav) {
       leadingIcon = Icons.dns_outlined;
@@ -395,7 +488,8 @@ class SlateSidebar extends StatelessWidget {
       showCreate = profile != null;
       canCreateFolder = profile != null;
       showRefresh = profile != null;
-      onRefresh = workspace.isRemoteLoading ? null : workspace.refreshRemoteFiles;
+      isRefreshing = workspace.isRemoteLoading;
+      onRefresh = () => _handleRefresh(isWebDav: true);
     } else {
       final folderName = folderPath == null || folderPath.isEmpty
           ? null
@@ -406,7 +500,8 @@ class SlateSidebar extends StatelessWidget {
       showCreate = true;
       canCreateFolder = folderPath != null && folderPath.isNotEmpty;
       showRefresh = folderPath != null && folderPath.isNotEmpty;
-      onRefresh = workspace.refreshWorkspaceFiles;
+      isRefreshing = _isLocalRefreshing;
+      onRefresh = () => _handleRefresh(isWebDav: false);
     }
 
     final headerContent = SizedBox(
@@ -465,16 +560,9 @@ class SlateSidebar extends StatelessWidget {
                 ],
               ),
             if (showRefresh)
-              IconButton(
-                icon: const Icon(Icons.refresh_rounded, size: 17),
-                tooltip: '刷新',
-                style: IconButton.styleFrom(
-                  fixedSize: const Size(32, 32),
-                  minimumSize: const Size(32, 32),
-                  padding: EdgeInsets.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                onPressed: onRefresh,
+              _SidebarRefreshButton(
+                isRefreshing: isRefreshing,
+                onRefresh: onRefresh,
               ),
           ],
         ),
@@ -530,7 +618,7 @@ class SlateSidebar extends StatelessWidget {
             childBuilder: (context) {
               final children = workspace.localFolderChildren(entry.path);
               if (children.isEmpty) {
-                return _SidebarEmptyFolderRow(depth: depth + 1);
+                return const _SidebarEmptyFolderRow();
               }
               return Column(
                 mainAxisSize: MainAxisSize.min,
@@ -592,7 +680,7 @@ class SlateSidebar extends StatelessWidget {
             childBuilder: (context) {
               final children = workspace.remoteFolderChildren(entry.relativePath);
               if (children.isEmpty) {
-                return _SidebarEmptyFolderRow(depth: depth + 1);
+                return const _SidebarEmptyFolderRow();
               }
               return Column(
                 mainAxisSize: MainAxisSize.min,
@@ -688,28 +776,51 @@ class SlateSidebar extends StatelessWidget {
 
     final entries = workspace.workspaceFiles;
 
-    return entries.isEmpty
-        ? Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-            child: Text(
-              '暂无文件',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
+    return _SidebarRefreshListShell(
+      isRefreshing: _isLocalRefreshing,
+      child: AnimatedSwitcher(
+        duration: SlateMotion.resolveDuration(
+          context,
+          duration: SlateMotion.fastDuration,
+        ),
+        switchInCurve: SlateMotion.effectsCurve,
+        switchOutCurve: SlateMotion.effectsCurve,
+        child: entries.isEmpty
+            ? Align(
+                key: const ValueKey<String>('local_empty'),
+                alignment: Alignment.topLeft,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                  child: Text(
+                    '暂无文件',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
                   ),
-            ),
-          )
-        : ListView.builder(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-            itemCount: entries.length,
-            itemBuilder: (context, index) {
-              return _buildLocalTreeEntry(
-                context,
-                entries[index],
-                0,
-                activePath,
-              );
-            },
-          );
+                ),
+              )
+            : ListView.builder(
+                key: const ValueKey<String>('local_list'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 2,
+                ),
+                itemCount: entries.length,
+                itemBuilder: (context, index) {
+                  return _SidebarRefreshStaggerItem(
+                    animation: _listRevealController,
+                    index: index,
+                    child: _buildLocalTreeEntry(
+                      context,
+                      entries[index],
+                      0,
+                      activePath,
+                    ),
+                  );
+                },
+              ),
+      ),
+    );
   }
 
   Widget _buildRemoteBody(BuildContext context) {
@@ -807,35 +918,59 @@ class SlateSidebar extends StatelessWidget {
             ),
           ),
         Expanded(
-          child: workspace.isRemoteLoading
-              ? const Center(
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : entries.isEmpty
-                  ? Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                      child: Text(
-                        '暂无文件',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: colorScheme.onSurfaceVariant,
-                            ),
+          child: AnimatedSwitcher(
+            duration: SlateMotion.resolveDuration(
+              context,
+              duration: SlateMotion.fastDuration,
+            ),
+            switchInCurve: SlateMotion.effectsCurve,
+            switchOutCurve: SlateMotion.effectsCurve,
+            child: workspace.isRemoteLoading && entries.isEmpty
+                ? const Center(
+                    key: ValueKey<String>('remote_initial_loading'),
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : entries.isEmpty
+                    ? Align(
+                        key: const ValueKey<String>('remote_empty'),
+                        alignment: Alignment.topLeft,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                          child: Text(
+                            '暂无文件',
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                          ),
+                        ),
+                      )
+                    : _SidebarRefreshListShell(
+                        key: const ValueKey<String>('remote_list'),
+                        isRefreshing: workspace.isRemoteLoading,
+                        child: ListView.builder(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 2,
+                          ),
+                          itemCount: entries.length,
+                          itemBuilder: (context, index) {
+                            return _SidebarRefreshStaggerItem(
+                              animation: _listRevealController,
+                              index: index,
+                              child: _buildRemoteTreeEntry(
+                                context,
+                                entries[index],
+                                0,
+                                activeRemotePath,
+                              ),
+                            );
+                          },
+                        ),
                       ),
-                    )
-                  : ListView.builder(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 2,
-                      ),
-                      itemCount: entries.length,
-                      itemBuilder: (context, index) {
-                        return _buildRemoteTreeEntry(
-                          context,
-                          entries[index],
-                          0,
-                          activeRemotePath,
-                        );
-                      },
-                    ),
+          ),
         ),
       ],
     );
@@ -1001,22 +1136,23 @@ class _SidebarCollapsibleSubtreeState extends State<_SidebarCollapsibleSubtree>
 }
 
 class _SidebarEmptyFolderRow extends StatelessWidget {
-  const _SidebarEmptyFolderRow({required this.depth});
-
-  final int depth;
+  const _SidebarEmptyFolderRow();
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final leftPadding = 8.0 + depth * 14.0 + 18.0;
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(leftPadding, 5, 10, 5),
-      child: Text(
-        '空文件夹',
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: colorScheme.onSurfaceVariant.withValues(alpha: 0.72),
-            ),
+    return SizedBox(
+      width: double.infinity,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        child: Text(
+          '空文件夹',
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: colorScheme.onSurfaceVariant.withValues(alpha: 0.72),
+              ),
+        ),
       ),
     );
   }
@@ -1413,6 +1549,459 @@ class _SidebarFileTile extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// M3E sidebar refresh icon button with:
+/// - Pill-to-squircle container shape morphing while pressed or refreshing
+/// - Expressive spring press scale rebound
+/// - Continuous clockwise spin during async refreshes with momentum-preserving
+///   spring overshoot settle to upright on completion
+/// - Full reduced-motion support via [MediaQuery.disableAnimationsOf]
+class _SidebarRefreshButton extends StatefulWidget {
+  const _SidebarRefreshButton({
+    required this.onRefresh,
+    this.isRefreshing = false,
+  });
+
+  final Future<void> Function()? onRefresh;
+  final bool isRefreshing;
+
+  @override
+  State<_SidebarRefreshButton> createState() => _SidebarRefreshButtonState();
+}
+
+class _SidebarRefreshButtonState extends State<_SidebarRefreshButton>
+    with SingleTickerProviderStateMixin {
+  static const double _size = 32.0;
+  static const double _restRadius = _size / 2; // 16.0 for smooth lerp
+  static const double _activeMorphRadius = 9.0;
+  static const Duration _continuousTurnDuration = Duration(milliseconds: 760);
+
+  /// Expressive M3E spring for 360° refresh settle (~500ms, ~4% overshoot).
+  static const SpringDescription _spinSettleSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 225.0,
+    damping: 21.6,
+  );
+
+  late final AnimationController _spinController;
+  bool _initialized = false;
+  bool _isHovered = false;
+  bool _isPressed = false;
+  bool _isLocalFuturePending = false;
+  bool _isSpinningContinuously = false;
+  bool _isSettling = false;
+  double _spinStartTurn = 0.0;
+  int _spinGeneration = 0;
+
+  bool get _isBusy => widget.isRefreshing || _isLocalFuturePending;
+  bool get _isVisuallyActive =>
+      _isBusy || _isSpinningContinuously || _isSettling;
+
+  @override
+  void initState() {
+    super.initState();
+    _spinController = AnimationController.unbounded(vsync: this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    if (disableAnimations) {
+      _stopSpinImmediately();
+    } else if (!_initialized && _isBusy) {
+      _spinStartTurn = 0.0;
+      _startContinuousSpin();
+    }
+    _initialized = true;
+  }
+
+  @override
+  void didUpdateWidget(covariant _SidebarRefreshButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isRefreshing != oldWidget.isRefreshing) {
+      if (widget.isRefreshing) {
+        if (!_isSpinningContinuously &&
+            !MediaQuery.disableAnimationsOf(context)) {
+          _spinStartTurn = (_spinController.value + 0.5).floorToDouble();
+          _startContinuousSpin();
+        }
+      } else if (!_isBusy && _isSpinningContinuously) {
+        _finishSpinWithSpring();
+      }
+    }
+  }
+
+  void _stopSpinImmediately() {
+    _spinGeneration++;
+    _spinController.stop();
+    _spinController.value = 0.0;
+    _spinStartTurn = 0.0;
+    _isSpinningContinuously = false;
+    _isSettling = false;
+  }
+
+  void _startContinuousSpin() {
+    if (!mounted || MediaQuery.disableAnimationsOf(context)) return;
+    _isSpinningContinuously = true;
+    _isSettling = false;
+    final gen = ++_spinGeneration;
+    _runContinuousTurn(gen);
+  }
+
+  void _runContinuousTurn(int gen) {
+    if (!mounted || gen != _spinGeneration) return;
+    final nextTurn = _spinController.value + 1.0;
+    _spinController
+        .animateTo(
+      nextTurn,
+      duration: _continuousTurnDuration,
+      curve: Curves.linear,
+    )
+        .then<void>((_) {
+      if (!mounted || gen != _spinGeneration) return;
+      if (_isBusy && !MediaQuery.disableAnimationsOf(context)) {
+        _runContinuousTurn(gen);
+      } else {
+        _finishSpinWithSpring();
+      }
+    });
+  }
+
+  void _finishSpinWithSpring() {
+    if (!mounted) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      setState(_stopSpinImmediately);
+      return;
+    }
+
+    final gen = ++_spinGeneration;
+    final current = _spinController.value;
+    final velocity = _spinController.velocity;
+    final target = math.max(_spinStartTurn + 1.0, current.ceilToDouble());
+
+    setState(() {
+      _isSpinningContinuously = false;
+      _isSettling = true;
+    });
+
+    final simulation = SpringSimulation(
+      _spinSettleSpring,
+      current,
+      target,
+      velocity,
+    );
+    _spinController.animateWith(simulation).then<void>((_) {
+      if (!mounted || gen != _spinGeneration) return;
+      _spinController.value = 0.0;
+      _spinStartTurn = 0.0;
+      if (_isSettling) {
+        setState(() => _isSettling = false);
+      }
+    });
+  }
+
+  Future<void> _handlePressed() async {
+    final callback = widget.onRefresh;
+    if (callback == null || _isBusy) return;
+
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    setState(() {
+      _isLocalFuturePending = true;
+      if (!disableAnimations && !_isSpinningContinuously) {
+        _spinStartTurn = (_spinController.value + 0.5).floorToDouble();
+        _startContinuousSpin();
+      }
+    });
+
+    try {
+      await callback();
+    } finally {
+      if (mounted) {
+        setState(() => _isLocalFuturePending = false);
+        if (!_isBusy && _isSpinningContinuously) {
+          _finishSpinWithSpring();
+        }
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _spinGeneration++;
+    _spinController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final canTap = widget.onRefresh != null && !_isBusy;
+    final isDisabled = widget.onRefresh == null;
+    final isMorphed = _isVisuallyActive || _isPressed;
+    final radius = isMorphed ? _activeMorphRadius : _restRadius;
+
+    final Color backgroundColor;
+    if (_isVisuallyActive) {
+      backgroundColor = colorScheme.primaryContainer;
+    } else if (_isPressed && canTap) {
+      backgroundColor = Color.alphaBlend(
+        colorScheme.primary.withValues(alpha: 0.14),
+        colorScheme.primaryContainer.withValues(alpha: 0.55),
+      );
+    } else if (_isHovered && canTap) {
+      backgroundColor = colorScheme.onSurface.withValues(alpha: 0.06);
+    } else {
+      backgroundColor = colorScheme.primaryContainer.withValues(alpha: 0);
+    }
+
+    final Color iconColor;
+    if (isDisabled) {
+      iconColor = colorScheme.onSurface.withValues(alpha: 0.38);
+    } else if (_isVisuallyActive) {
+      iconColor = colorScheme.onPrimaryContainer;
+    } else {
+      iconColor = colorScheme.onSurfaceVariant;
+    }
+
+    final morphDuration = SlateMotion.resolveDuration(
+      context,
+      duration: SlateMotion.fastDuration,
+    );
+    final scaleDuration = SlateMotion.resolveDuration(
+      context,
+      duration: SlateMotion.standardDuration,
+    );
+
+    return Tooltip(
+      message: '刷新',
+      child: Semantics(
+        button: true,
+        enabled: canTap,
+        label: '刷新',
+        child: MouseRegion(
+          cursor:
+              canTap ? SystemMouseCursors.click : SystemMouseCursors.basic,
+          onEnter: (_) => setState(() => _isHovered = true),
+          onExit: (_) => setState(() {
+            _isHovered = false;
+            _isPressed = false;
+          }),
+          child: AnimatedScale(
+            scale: _isPressed && canTap ? 0.90 : 1.0,
+            duration: scaleDuration,
+            curve: SlateMotion.spatialCurve,
+            child: AnimatedContainer(
+              width: _size,
+              height: _size,
+              duration: morphDuration,
+              curve: SlateMotion.effectsCurve,
+              decoration: BoxDecoration(
+                color: backgroundColor,
+                borderRadius: BorderRadius.circular(radius),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Material(
+                type: MaterialType.transparency,
+                child: InkWell(
+                  onTap: canTap ? _handlePressed : null,
+                  onTapDown: canTap
+                      ? (_) => setState(() => _isPressed = true)
+                      : null,
+                  onTapUp: (_) {
+                    if (_isPressed) setState(() => _isPressed = false);
+                  },
+                  onTapCancel: () {
+                    if (_isPressed) setState(() => _isPressed = false);
+                  },
+                  borderRadius: BorderRadius.circular(radius),
+                  splashFactory: NoSplash.splashFactory,
+                  splashColor: Colors.transparent,
+                  hoverColor: Colors.transparent,
+                  highlightColor: Colors.transparent,
+                  child: Center(
+                    child: AnimatedBuilder(
+                      animation: _spinController,
+                      builder: (context, child) {
+                        return Transform.rotate(
+                          angle: _spinController.value * math.pi * 2,
+                          child: child,
+                        );
+                      },
+                      child: Icon(
+                        Icons.refresh_rounded,
+                        size: 17,
+                        color: iconColor,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Keeps the sidebar directory tree mounted during async refreshes (preventing
+/// white flashes) while smoothly revealing a slim M3E top progress bar and
+/// softening list opacity for refreshes lasting longer than 120ms.
+class _SidebarRefreshListShell extends StatefulWidget {
+  const _SidebarRefreshListShell({
+    super.key,
+    required this.isRefreshing,
+    required this.child,
+  });
+
+  final bool isRefreshing;
+  final Widget child;
+
+  @override
+  State<_SidebarRefreshListShell> createState() =>
+      _SidebarRefreshListShellState();
+}
+
+class _SidebarRefreshListShellState extends State<_SidebarRefreshListShell> {
+  static const Duration _progressDelay = Duration(milliseconds: 120);
+
+  Timer? _delayTimer;
+  bool _showProgressChrome = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.isRefreshing) {
+      _scheduleProgressChrome();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _SidebarRefreshListShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isRefreshing != oldWidget.isRefreshing) {
+      if (widget.isRefreshing) {
+        _scheduleProgressChrome();
+      } else {
+        _delayTimer?.cancel();
+        _delayTimer = null;
+        if (_showProgressChrome) {
+          _showProgressChrome = false;
+        }
+      }
+    }
+  }
+
+  void _scheduleProgressChrome() {
+    _delayTimer?.cancel();
+    _delayTimer = Timer(_progressDelay, () {
+      if (!mounted || !widget.isRefreshing) return;
+      setState(() => _showProgressChrome = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _delayTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final duration = SlateMotion.resolveDuration(
+      context,
+      duration: SlateMotion.fastDuration,
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        AnimatedSize(
+          duration: duration,
+          curve: SlateMotion.effectsCurve,
+          alignment: Alignment.topCenter,
+          child: _showProgressChrome
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(999),
+                    child: LinearProgressIndicator(
+                      minHeight: 2.5,
+                      color: colorScheme.primary,
+                      backgroundColor: colorScheme.primaryContainer.withValues(
+                        alpha: 0.5,
+                      ),
+                    ),
+                  ),
+                )
+              : const SizedBox(width: double.infinity, height: 0),
+        ),
+        Expanded(
+          child: AnimatedOpacity(
+            opacity: _showProgressChrome ? 0.56 : 1.0,
+            duration: duration,
+            curve: SlateMotion.effectsCurve,
+            child: widget.child,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Applies a subtle M3E staggered wave reveal (upward emphasized-decelerate
+/// glide + opacity fade) to top-level directory tree items when a refresh
+/// finishes, with zero overhead once settled (`animation.value == 1.0`).
+class _SidebarRefreshStaggerItem extends StatelessWidget {
+  const _SidebarRefreshStaggerItem({
+    required this.animation,
+    required this.index,
+    required this.child,
+  });
+
+  final Animation<double> animation;
+  final int index;
+  final Widget child;
+
+  static const int _maxStaggerIndex = 8;
+  static const double _staggerStep = 0.045;
+  static const double _itemSpan = 0.64;
+  static const double _slideDistance = 10.0;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: animation,
+      child: child,
+      builder: (context, itemChild) {
+        final t = animation.value;
+        if (t >= 1.0) {
+          return itemChild!;
+        }
+
+        final clampedIndex = index.clamp(0, _maxStaggerIndex);
+        final start = clampedIndex * _staggerStep;
+        final end = (start + _itemSpan).clamp(0.0, 1.0);
+        final raw = ((t - start) / (end - start)).clamp(0.0, 1.0);
+
+        final spatialT = SlateMotion.spatialDefaultCurve.transform(raw);
+        final opacityT = SlateMotion.effectsCurve.transform(raw);
+        final dy = (1.0 - spatialT) * _slideDistance;
+        final opacity = 0.25 + 0.75 * opacityT;
+
+        return Opacity(
+          opacity: opacity,
+          child: Transform.translate(
+            offset: Offset(0, dy),
+            child: itemChild,
+          ),
+        );
+      },
     );
   }
 }

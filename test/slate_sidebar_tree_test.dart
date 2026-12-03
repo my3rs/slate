@@ -211,10 +211,13 @@ void main() {
         await tester.pump();
         expect(openedPath, '/root/第一章/子目录/练习题.excalidraw');
 
-        // Expand '空目录' -> shows '空文件夹' placeholder.
+        // Expand '空目录' -> shows centered '空文件夹' placeholder.
         await tester.tap(find.text('空目录'));
         await tester.pumpAndSettle();
         expect(find.text('空文件夹'), findsOneWidget);
+        final sidebarCenter = tester.getCenter(find.byType(SlateSidebar)).dx;
+        final emptyTextCenter = tester.getCenter(find.text('空文件夹')).dx;
+        expect(emptyTextCenter, closeTo(sidebarCenter, 1.0));
 
         // Tap '第一章' again -> collapses its entire subtree.
         await tester.tap(find.text('第一章'));
@@ -477,6 +480,173 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(CircularProgressIndicator), findsNothing);
         expect(find.text('课程导图'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'animates refresh button with M3E shape morph and spring-settle spin',
+      (tester) async {
+        final now = DateTime(2026, 12, 2);
+        Completer<void>? refreshGate;
+        var listCalls = 0;
+
+        final repo = _FakeLocalFileRepository(
+          <String, List<WorkspaceFileEntry>>{
+            '/root': <WorkspaceFileEntry>[
+              WorkspaceFileEntry(
+                path: '/root/根目录白板.excalidraw',
+                name: '根目录白板',
+                type: DocumentType.whiteboard,
+                modifiedAt: now,
+              ),
+            ],
+          },
+          listGate: (folderPath) async {
+            listCalls++;
+            if (folderPath == '/root' && refreshGate != null) {
+              await refreshGate.future;
+            }
+          },
+        );
+
+        final controller = WorkspaceController(
+          fileRepository: repo,
+          enableAutoSaveTimer: false,
+          loadPersistedState: false,
+        );
+        addTearDown(controller.dispose);
+        await controller.setWorkspaceFolderPath('/root');
+        final initialCalls = listCalls;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: SlateTheme.light(),
+            home: Scaffold(
+              body: SizedBox(
+                width: 260,
+                child: ListenableBuilder(
+                  listenable: controller,
+                  builder: (context, _) => SlateSidebar(
+                    workspace: controller,
+                    onOpenFilePath: (_) {},
+                    onOpenRemoteEntry: (_) {},
+                    onSyncPendingRemote: () {},
+                    onOpenSettings: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final refreshIconFinder = find.byIcon(Icons.refresh_rounded);
+        expect(refreshIconFinder, findsOneWidget);
+
+        Transform readRefreshTransform() {
+          return tester.widget<Transform>(
+            find.ancestor(
+              of: refreshIconFinder,
+              matching: find.byType(Transform),
+            ).first,
+          );
+        }
+
+        AnimatedContainer readRefreshContainer() {
+          return tester.widget<AnimatedContainer>(
+            find.ancestor(
+              of: refreshIconFinder,
+              matching: find.byType(AnimatedContainer),
+            ).first,
+          );
+        }
+
+        // At rest: circular container (radius 16) and identity transform.
+        expect(
+          (readRefreshContainer().decoration! as BoxDecoration).borderRadius,
+          BorderRadius.circular(16.0),
+        );
+        expect(readRefreshTransform().transform, Matrix4.identity());
+
+        // Trigger a slow refresh and verify continuous spin + squircle morph.
+        refreshGate = Completer<void>();
+        await tester.tap(refreshIconFinder);
+        await tester.pump();
+        expect(listCalls, initialCalls + 1);
+
+        // Morphed to M3E squircle (radius 9) while refreshing.
+        expect(
+          (readRefreshContainer().decoration! as BoxDecoration).borderRadius,
+          BorderRadius.circular(9.0),
+        );
+
+        // Advance mid-spin (> 120ms): transform is rotated away from identity,
+        // list stays mounted with slim M3E progress bar and dimmed opacity.
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(readRefreshTransform().transform, isNot(Matrix4.identity()));
+        expect(find.text('根目录白板'), findsOneWidget);
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+        // Complete the async refresh; progress bar clears and list plays the
+        // M3E staggered wave reveal (mid-reveal opacity < 1.0).
+        refreshGate.complete();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 40));
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+        final midRevealOpacity = tester.widget<Opacity>(
+          find.ancestor(
+            of: find.text('根目录白板'),
+            matching: find.byType(Opacity),
+          ).first,
+        );
+        expect(midRevealOpacity.opacity, lessThan(1.0));
+
+        // After settling, both button and list return cleanly to rest.
+        await tester.pumpAndSettle();
+        expect(
+          (readRefreshContainer().decoration! as BoxDecoration).borderRadius,
+          BorderRadius.circular(16.0),
+        );
+        expect(readRefreshTransform().transform, Matrix4.identity());
+        expect(
+          find.ancestor(
+            of: find.text('根目录白板'),
+            matching: find.byType(Opacity),
+          ),
+          findsNothing,
+        );
+
+        // Fast refresh (no gate) skips progress bar flicker, triggers button
+        // spin + list staggered reveal, and settles cleanly.
+        refreshGate = null;
+        await tester.tap(refreshIconFinder);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(listCalls, initialCalls + 2);
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+        expect(
+          (readRefreshContainer().decoration! as BoxDecoration).borderRadius,
+          BorderRadius.circular(9.0),
+        );
+        expect(readRefreshTransform().transform, isNot(Matrix4.identity()));
+        expect(
+          tester
+              .widget<Opacity>(
+                find.ancestor(
+                  of: find.text('根目录白板'),
+                  matching: find.byType(Opacity),
+                ).first,
+              )
+              .opacity,
+          lessThan(1.0),
+        );
+
+        await tester.pumpAndSettle();
+        expect(
+          (readRefreshContainer().decoration! as BoxDecoration).borderRadius,
+          BorderRadius.circular(16.0),
+        );
+        expect(readRefreshTransform().transform, Matrix4.identity());
       },
     );
   });
