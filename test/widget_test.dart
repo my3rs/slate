@@ -15,6 +15,7 @@ import 'package:slate/features/mindmap/widgets/mindmap_floating_toolbar.dart';
 import 'package:slate/features/whiteboard/widgets/whiteboard_floating_toolbar.dart';
 import 'package:slate/features/workspace/widgets/slate_settings_dialog.dart';
 import 'package:slate/features/workspace/widgets/slate_sidebar.dart';
+import 'package:slate/features/workspace/widgets/slate_top_bar.dart';
 import 'package:slate/features/workspace/workspace_controller.dart';
 
 void main() {
@@ -638,6 +639,83 @@ void main() {
       final whiteboardToolbarHeight =
           tester.getSize(find.byType(WhiteboardViewToolbar)).height;
       expect(whiteboardToolbarHeight, historyHeight);
+    });
+
+    testWidgets('SlateTopBar tabs and close buttons respond to hover',
+        (tester) async {
+      final controller = WorkspaceController(
+        enableAutoSaveTimer: false,
+        loadPersistedState: false,
+      );
+      addTearDown(controller.dispose);
+      controller.createTab(DocumentType.mindmap);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: SlateTheme.light(),
+          home: Scaffold(
+            body: SlateTopBar(
+              workspace: controller,
+              onOpen: () {},
+              onSave: () {},
+              onSaveAs: () {},
+              onRequestCloseTab: (_) {},
+              onExportAction: (_) {},
+              onShowShortcutsHelp: () {},
+              onOpenSettings: () {},
+            ),
+          ),
+        ),
+      );
+
+      final inactiveTitle = controller.tabs.first.title;
+      final inactiveTabContainerFinder = find
+          .ancestor(
+            of: find.text(inactiveTitle),
+            matching: find.byType(AnimatedContainer),
+          )
+          .first;
+
+      BoxDecoration readDecoration(Finder finder) =>
+          tester.widget<AnimatedContainer>(finder).decoration! as BoxDecoration;
+
+      final restDecoration = readDecoration(inactiveTabContainerFinder);
+      final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(gesture.removePointer);
+      await gesture.addPointer(location: Offset.zero);
+      await tester.pump();
+
+      await gesture.moveTo(tester.getCenter(find.text(inactiveTitle)));
+      await tester.pumpAndSettle();
+
+      final hoveredDecoration = readDecoration(inactiveTabContainerFinder);
+      expect(hoveredDecoration.color, isNot(restDecoration.color));
+      expect(
+        hoveredDecoration.borderRadius,
+        isNot(restDecoration.borderRadius),
+      );
+
+      final firstCloseIcon = find.byIcon(Icons.close_rounded).first;
+      final closeContainerFinder = find
+          .ancestor(
+            of: firstCloseIcon,
+            matching: find.byType(AnimatedContainer),
+          )
+          .first;
+      expect(readDecoration(closeContainerFinder).color, Colors.transparent);
+
+      await gesture.moveTo(tester.getCenter(firstCloseIcon));
+      await tester.pumpAndSettle();
+      expect(
+        readDecoration(closeContainerFinder).color,
+        isNot(Colors.transparent),
+      );
+
+      await gesture.moveTo(Offset.zero);
+      await tester.pumpAndSettle();
+      expect(readDecoration(inactiveTabContainerFinder).color,
+          restDecoration.color);
+      expect(readDecoration(closeContainerFinder).color, Colors.transparent);
     });
   });
 }

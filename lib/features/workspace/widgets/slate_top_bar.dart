@@ -225,7 +225,7 @@ class SlateTopBar extends StatelessWidget {
   }
 }
 
-class _M3ETabChip extends StatelessWidget {
+class _M3ETabChip extends StatefulWidget {
   const _M3ETabChip({
     required this.tab,
     required this.isActive,
@@ -239,90 +239,183 @@ class _M3ETabChip extends StatelessWidget {
   final VoidCallback onClose;
 
   @override
+  State<_M3ETabChip> createState() => _M3ETabChipState();
+}
+
+class _M3ETabChipState extends State<_M3ETabChip> {
+  static const double _height = 34.0;
+  static const double _pillRadius = _height / 2;
+  static const double _hoverMorphRadius = 14.0;
+
+  bool _isHovered = false;
+  bool _isPressed = false;
+  bool _isCloseHovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final tokens = context.slateTokens;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final radius = isActive ? tokens.selectedMorphRadius : tokens.pillRadius;
+    final duration = SlateMotion.resolveDuration(context);
+
+    final radius = widget.isActive
+        ? tokens.selectedMorphRadius
+        : _isPressed
+            ? tokens.selectedMorphRadius
+            : _isHovered
+                ? _hoverMorphRadius
+                : _pillRadius;
+    final borderRadius = BorderRadius.circular(radius);
+
+    final baseBg = widget.isActive
+        ? colorScheme.primaryContainer
+        : colorScheme.surfaceContainer;
+    final bgColor = widget.isActive
+        ? (_isPressed
+            ? Color.alphaBlend(
+                colorScheme.primary.withValues(alpha: 0.12),
+                baseBg,
+              )
+            : _isHovered
+                ? Color.alphaBlend(
+                    colorScheme.primary.withValues(alpha: 0.06),
+                    baseBg,
+                  )
+                : baseBg)
+        : (_isPressed
+            ? Color.alphaBlend(
+                colorScheme.primary.withValues(alpha: 0.14),
+                baseBg,
+              )
+            : _isHovered
+                ? Color.alphaBlend(
+                    colorScheme.primary.withValues(alpha: 0.08),
+                    baseBg,
+                  )
+                : baseBg);
+
+    final fgColor = widget.isActive
+        ? colorScheme.onPrimaryContainer
+        : (_isHovered ? colorScheme.onSurface : colorScheme.onSurfaceVariant);
+
+    final closeHoverBg = (widget.isActive
+            ? colorScheme.onPrimaryContainer
+            : colorScheme.onSurface)
+        .withValues(alpha: 0.12);
 
     return Center(
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(radius),
-          child: AnimatedContainer(
-            duration: SlateMotion.resolveDuration(context),
-            curve: SlateMotion.effectsCurve,
-            height: 34,
-            padding: const EdgeInsets.only(left: 11, right: 6),
-            decoration: BoxDecoration(
-              color: isActive
-                  ? colorScheme.primaryContainer
-                  : colorScheme.surfaceContainer,
-              borderRadius: BorderRadius.circular(radius),
-              boxShadow: <BoxShadow>[
-                BoxShadow(
-                  color: colorScheme.shadow.withValues(
-                    alpha: isDark ? 0.28 : 0.08,
-                  ),
-                  blurRadius: 8,
-                  offset: const Offset(0, 2),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _isHovered = true),
+        onExit: (_) => setState(() {
+          _isHovered = false;
+          _isPressed = false;
+          _isCloseHovered = false;
+        }),
+        child: AnimatedContainer(
+          duration: duration,
+          curve: SlateMotion.effectsCurve,
+          height: _height,
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: borderRadius,
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: colorScheme.shadow.withValues(
+                  alpha: isDark ? 0.28 : 0.08,
                 ),
-              ],
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Icon(
-                  tab.type.icon,
-                  size: 15,
-                  color: isActive
-                      ? colorScheme.onPrimaryContainer
-                      : colorScheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 6),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 150),
-                  child: Text(
-                    tab.title,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: isActive
-                              ? colorScheme.onPrimaryContainer
-                              : colorScheme.onSurfaceVariant,
-                          fontWeight:
-                              isActive ? FontWeight.w600 : FontWeight.w500,
+                blurRadius: 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              onTap: widget.onTap,
+              onHighlightChanged: (pressed) {
+                if (_isPressed != pressed) {
+                  setState(() => _isPressed = pressed);
+                }
+              },
+              hoverColor: Colors.transparent,
+              borderRadius: borderRadius,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 11, right: 6),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(
+                      widget.tab.type.icon,
+                      size: 15,
+                      color: fgColor,
+                    ),
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 150),
+                      child: Text(
+                        widget.tab.title,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                              color: fgColor,
+                              fontWeight: widget.isActive
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                            ),
+                      ),
+                    ),
+                    if (widget.tab.isDirty) ...<Widget>[
+                      const SizedBox(width: 6),
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          color: colorScheme.primary,
+                          shape: BoxShape.circle,
                         ),
-                  ),
-                ),
-                if (tab.isDirty) ...<Widget>[
-                  const SizedBox(width: 6),
-                  Container(
-                    width: 6,
-                    height: 6,
-                    decoration: BoxDecoration(
-                      color: colorScheme.primary,
-                      shape: BoxShape.circle,
+                      ),
+                    ],
+                    const SizedBox(width: 4),
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      onEnter: (_) => setState(() => _isCloseHovered = true),
+                      onExit: (_) => setState(() => _isCloseHovered = false),
+                      child: AnimatedContainer(
+                        duration: duration,
+                        curve: SlateMotion.effectsCurve,
+                        decoration: BoxDecoration(
+                          color: _isCloseHovered
+                              ? closeHoverBg
+                              : Colors.transparent,
+                          shape: BoxShape.circle,
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: Material(
+                          type: MaterialType.transparency,
+                          child: InkWell(
+                            onTap: widget.onClose,
+                            customBorder: const CircleBorder(),
+                            hoverColor: Colors.transparent,
+                            child: Padding(
+                              padding: const EdgeInsets.all(3),
+                              child: Icon(
+                                Icons.close_rounded,
+                                size: 14,
+                                color: _isCloseHovered
+                                    ? (widget.isActive
+                                        ? colorScheme.onPrimaryContainer
+                                        : colorScheme.onSurface)
+                                    : fgColor,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                ],
-                const SizedBox(width: 4),
-                InkWell(
-                  onTap: onClose,
-                  borderRadius: BorderRadius.circular(99),
-                  child: Padding(
-                    padding: const EdgeInsets.all(3),
-                    child: Icon(
-                      Icons.close_rounded,
-                      size: 14,
-                      color: isActive
-                          ? colorScheme.onPrimaryContainer
-                          : colorScheme.onSurfaceVariant,
-                    ),
-                  ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ),
