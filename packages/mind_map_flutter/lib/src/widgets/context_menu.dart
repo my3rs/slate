@@ -72,9 +72,9 @@ class ContextMenuPopup extends StatelessWidget {
     double left = position.dx;
     double top = position.dy;
 
-    // Estimate menu height (each item is ~30px, dividers are ~9px, padding 8px)
+    // Estimate menu height (each item is ~30px, dividers are ~9px, padding 12px)
     final estimatedHeight = items.fold<double>(
-      8.0,
+      12.0,
       (sum, item) => sum + 30.0 + (item.showDivider ? 9.0 : 0.0),
     );
 
@@ -108,17 +108,18 @@ class ContextMenuPopup extends StatelessWidget {
           left: left,
           top: top,
           child: Material(
-            elevation: 3,
-            borderRadius: BorderRadius.circular(10),
+            elevation: 4,
+            shadowColor: Theme.of(context).colorScheme.shadow.withValues(
+              alpha: Theme.of(context).brightness == Brightness.dark
+                  ? 0.38
+                  : 0.14,
+            ),
+            borderRadius: BorderRadius.circular(14),
             color: backgroundColor,
             clipBehavior: Clip.antiAlias,
             child: Container(
               width: menuWidth,
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: dividerColor, width: 1),
-              ),
+              padding: const EdgeInsets.symmetric(vertical: 6),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,

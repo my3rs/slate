@@ -7,7 +7,7 @@ const double kSlateMenuDividerHeight = 9.0;
 const double kSlateMenuIconSize = 15.0;
 const double kSlateMenuFontSize = 13.0;
 const double kSlateMenuShortcutFontSize = 11.5;
-const EdgeInsets kSlateMenuPadding = EdgeInsets.symmetric(vertical: 4);
+const EdgeInsets kSlateMenuPadding = EdgeInsets.symmetric(vertical: 6);
 const EdgeInsets kSlateMenuItemPadding = EdgeInsets.symmetric(horizontal: 10);
 const BoxConstraints kSlateMenuConstraints = BoxConstraints(
   minWidth: 132,

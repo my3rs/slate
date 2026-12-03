@@ -159,12 +159,11 @@ abstract final class SlateTheme {
       popupMenuTheme: PopupMenuThemeData(
         color: tokens.floatingSurface,
         surfaceTintColor: Colors.transparent,
-        elevation: 3,
-        shadowColor: colorScheme.shadow.withValues(alpha: isDark ? 0.36 : 0.12),
+        elevation: 4,
+        shadowColor: colorScheme.shadow.withValues(alpha: isDark ? 0.38 : 0.14),
         menuPadding: kSlateMenuPadding,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-          side: BorderSide(color: tokens.subtleOutline, width: 1),
+          borderRadius: BorderRadius.circular(14),
         ),
         labelTextStyle: WidgetStateProperty.resolveWith<TextStyle?>((states) {
           final isDisabled = states.contains(WidgetState.disabled);
