@@ -55,9 +55,27 @@ void main() {
       expect(controller.tabs.length, 1);
       expect(controller.activeIndex, 0);
 
-      // Closing the last tab creates a fresh default whiteboard tab.
+      // Closing the last tab leaves the workspace empty without spawning new tabs.
+      controller.togglePresentationMode();
+      expect(controller.isPresentationMode, isTrue);
+
       controller.closeTab(0);
+      expect(controller.tabs, isEmpty);
+      expect(controller.activeIndex, -1);
+      expect(controller.activeTab, isNull);
+      expect(controller.isPresentationMode, isFalse);
+
+      // Repeated closeTab calls on an empty workspace are safe no-ops and
+      // cannot enter presentation mode without an open tab.
+      controller.closeTab(0);
+      expect(controller.tabs, isEmpty);
+      controller.togglePresentationMode();
+      expect(controller.isPresentationMode, isFalse);
+
+      // Creating a new tab from empty state activates it at index 0.
+      controller.createTab(DocumentType.whiteboard);
       expect(controller.tabs.length, 1);
+      expect(controller.activeIndex, 0);
       expect(controller.activeTab?.type, DocumentType.whiteboard);
       controller.dispose();
     });
@@ -716,6 +734,71 @@ void main() {
       expect(readDecoration(inactiveTabContainerFinder).color,
           restDecoration.color);
       expect(readDecoration(closeContainerFinder).color, Colors.transparent);
+    });
+  });
+
+  group('SlateShell empty workspace state', () {
+    testWidgets('closes the last tab cleanly and shows empty workspace actions',
+        (tester) async {
+      final controller = WorkspaceController(
+        enableAutoSaveTimer: false,
+        loadPersistedState: false,
+      );
+      addTearDown(controller.dispose);
+
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: SlateTheme.light(),
+          builder: (context, child) {
+            // ignore: deprecated_member_use
+            return MaterialUiCompatibilityBridge(child: child!);
+          },
+          home: SlateShell(workspace: controller),
+        ),
+      );
+      await tester.pump();
+
+      final localModeFinder = find.text('本机模式');
+      if (localModeFinder.evaluate().isNotEmpty) {
+        await tester.tap(localModeFinder);
+        await tester.pumpAndSettle();
+      }
+
+      expect(controller.tabs.length, 1);
+      expect(find.text('暂无打开的画布'), findsNothing);
+
+      // Close the last tab via the tab close button.
+      await tester.tap(find.byIcon(Icons.close_rounded).first);
+      await tester.pumpAndSettle();
+
+      expect(controller.tabs, isEmpty);
+      expect(controller.activeTab, isNull);
+      expect(find.text('暂无打开的画布'), findsOneWidget);
+      expect(find.text('新建白板'), findsOneWidget);
+      expect(find.text('新建导图'), findsOneWidget);
+
+      // Top bar Save button is disabled while menu remains accessible without
+      // document-only actions.
+      await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('打开文件'), findsAtLeastNWidgets(1));
+      expect(find.text('另存为'), findsNothing);
+      expect(find.text('导出...'), findsNothing);
+      expect(find.text('演示模式'), findsNothing);
+
+      // Dismiss popup menu by tapping outside.
+      await tester.tapAt(const Offset(20, 200));
+      await tester.pumpAndSettle();
+
+      // Creating a mindmap from empty state restores the canvas.
+      await tester.tap(find.text('新建导图'));
+      await tester.pumpAndSettle();
+      expect(controller.tabs.length, 1);
+      expect(controller.activeTab?.type, DocumentType.mindmap);
+      expect(find.text('暂无打开的画布'), findsNothing);
     });
   });
 }
