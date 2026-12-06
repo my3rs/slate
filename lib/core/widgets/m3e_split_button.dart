@@ -25,7 +25,7 @@ class M3ESplitButton<T> extends StatefulWidget {
   final String label;
   final String primaryTooltip;
   final String menuTooltip;
-  final VoidCallback onPrimaryPressed;
+  final VoidCallback? onPrimaryPressed;
   final PopupMenuItemBuilder<T> itemBuilder;
   final PopupMenuItemSelected<T> onSelected;
   final bool emphasized;
@@ -46,7 +46,10 @@ class _M3ESplitButtonState<T> extends State<M3ESplitButton<T>> {
   bool _isTrailingHovered = false;
   bool _isMenuOpen = false;
 
+  bool get _primaryEnabled => widget.onPrimaryPressed != null;
+
   double get _leadingInnerRadius {
+    if (!_primaryEnabled) return _innerRestRadius;
     if (_isLeadingPressed) return _innerPressedRadius;
     if (_isLeadingHovered) return _innerHoverRadius;
     return _innerRestRadius;
@@ -70,24 +73,29 @@ class _M3ESplitButtonState<T> extends State<M3ESplitButton<T>> {
       duration: SlateMotion.standardDuration,
     );
 
-    final baseBg = widget.emphasized
+    final baseBg = widget.emphasized && _primaryEnabled
         ? colorScheme.primaryContainer
         : colorScheme.surfaceContainerHigh;
-    final baseFg = widget.emphasized
+    final baseFg = widget.emphasized && _primaryEnabled
         ? colorScheme.onPrimaryContainer
         : colorScheme.onSurface;
+    final leadingFg = _primaryEnabled
+        ? baseFg
+        : colorScheme.onSurface.withValues(alpha: 0.38);
 
-    final leadingBg = _isLeadingPressed
-        ? Color.alphaBlend(
-            colorScheme.primary.withValues(alpha: 0.14),
-            baseBg,
-          )
-        : _isLeadingHovered
+    final leadingBg = !_primaryEnabled
+        ? colorScheme.surfaceContainerHigh.withValues(alpha: 0.65)
+        : _isLeadingPressed
             ? Color.alphaBlend(
-                colorScheme.primary.withValues(alpha: 0.08),
+                colorScheme.primary.withValues(alpha: 0.14),
                 baseBg,
               )
-            : baseBg;
+            : _isLeadingHovered
+                ? Color.alphaBlend(
+                    colorScheme.primary.withValues(alpha: 0.08),
+                    baseBg,
+                  )
+                : baseBg;
 
     final trailingBg = _isMenuOpen
         ? colorScheme.primaryContainer
@@ -117,8 +125,12 @@ class _M3ESplitButtonState<T> extends State<M3ESplitButton<T>> {
         Tooltip(
           message: widget.primaryTooltip,
           child: MouseRegion(
-            cursor: SystemMouseCursors.click,
-            onEnter: (_) => setState(() => _isLeadingHovered = true),
+            cursor: _primaryEnabled
+                ? SystemMouseCursors.click
+                : SystemMouseCursors.basic,
+            onEnter: _primaryEnabled
+                ? (_) => setState(() => _isLeadingHovered = true)
+                : null,
             onExit: (_) => setState(() {
               _isLeadingHovered = false;
               _isLeadingPressed = false;
@@ -136,11 +148,13 @@ class _M3ESplitButtonState<T> extends State<M3ESplitButton<T>> {
                 type: MaterialType.transparency,
                 child: InkWell(
                   onTap: widget.onPrimaryPressed,
-                  onHighlightChanged: (pressed) {
-                    if (_isLeadingPressed != pressed) {
-                      setState(() => _isLeadingPressed = pressed);
-                    }
-                  },
+                  onHighlightChanged: _primaryEnabled
+                      ? (pressed) {
+                          if (_isLeadingPressed != pressed) {
+                            setState(() => _isLeadingPressed = pressed);
+                          }
+                        }
+                      : null,
                   hoverColor: Colors.transparent,
                   borderRadius: leadingRadius,
                   child: Padding(
@@ -151,14 +165,14 @@ class _M3ESplitButtonState<T> extends State<M3ESplitButton<T>> {
                         Icon(
                           widget.icon,
                           size: 15,
-                          color: baseFg,
+                          color: leadingFg,
                         ),
                         const SizedBox(width: 5),
                         Text(
                           widget.label,
                           style:
                               Theme.of(context).textTheme.labelMedium?.copyWith(
-                                    color: baseFg,
+                                    color: leadingFg,
                                     fontWeight: FontWeight.w600,
                                   ),
                         ),

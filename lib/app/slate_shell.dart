@@ -752,59 +752,77 @@ class _SlateShellState extends State<SlateShell> {
                         children: <Widget>[
                           Positioned.fill(
                             child: RepaintBoundary(
-                              child: IndexedStack(
-                                index: workspace.activeIndex,
-                                children: workspace.tabs.map((tab) {
-                                  return RepaintBoundary(
-                                    key: ValueKey<String>(tab.id),
-                                    child: switch (tab.type) {
-                                      DocumentType.whiteboard => WhiteboardView(
-                                          document: tab,
-                                          workspace: workspace,
-                                          onOpen: () => _handleOpen(context),
-                                          onSave: () => _handleSave(context),
-                                          onSaveAs: () => _handleSave(
-                                            context,
-                                            saveAs: true,
-                                          ),
-                                          onExportPng: () =>
-                                              _handleExportDocument(
-                                            context,
-                                            initialFormat: SlateExportFormat.png,
-                                          ),
-                                          onExportSvg: () =>
-                                              _handleExportDocument(
-                                            context,
-                                            initialFormat: SlateExportFormat.svg,
-                                          ),
-                                          onImportLibrary: () =>
-                                              _handleExportAction(
-                                            context,
-                                            SlateExportAction.importLibrary,
-                                          ),
-                                          onExportLibrary: () =>
-                                              _handleExportAction(
-                                            context,
-                                            SlateExportAction.exportLibrary,
-                                          ),
-                                          onExportLibraryItems: (
-                                            itemIds, {
-                                            suggestedName,
-                                          }) =>
-                                              _handleExportLibraryItems(
-                                            context,
-                                            itemIds,
-                                            suggestedName: suggestedName,
-                                          ),
-                                        ),
-                                      DocumentType.mindmap => MindMapView(
-                                          document: tab,
-                                          workspace: workspace,
-                                        ),
-                                    },
-                                  );
-                                }).toList(growable: false),
-                              ),
+                              child: workspace.tabs.isEmpty
+                                  ? _EmptyWorkspaceView(
+                                      onCreateWhiteboard: () =>
+                                          workspace.createTab(
+                                        DocumentType.whiteboard,
+                                      ),
+                                      onCreateMindMap: () =>
+                                          workspace.createTab(
+                                        DocumentType.mindmap,
+                                      ),
+                                    )
+                                  : IndexedStack(
+                                      index: workspace.activeIndex,
+                                      children: workspace.tabs.map((tab) {
+                                        return RepaintBoundary(
+                                          key: ValueKey<String>(tab.id),
+                                          child: switch (tab.type) {
+                                            DocumentType.whiteboard =>
+                                              WhiteboardView(
+                                                document: tab,
+                                                workspace: workspace,
+                                                onOpen: () =>
+                                                    _handleOpen(context),
+                                                onSave: () =>
+                                                    _handleSave(context),
+                                                onSaveAs: () => _handleSave(
+                                                  context,
+                                                  saveAs: true,
+                                                ),
+                                                onExportPng: () =>
+                                                    _handleExportDocument(
+                                                  context,
+                                                  initialFormat:
+                                                      SlateExportFormat.png,
+                                                ),
+                                                onExportSvg: () =>
+                                                    _handleExportDocument(
+                                                  context,
+                                                  initialFormat:
+                                                      SlateExportFormat.svg,
+                                                ),
+                                                onImportLibrary: () =>
+                                                    _handleExportAction(
+                                                  context,
+                                                  SlateExportAction
+                                                      .importLibrary,
+                                                ),
+                                                onExportLibrary: () =>
+                                                    _handleExportAction(
+                                                  context,
+                                                  SlateExportAction
+                                                      .exportLibrary,
+                                                ),
+                                                onExportLibraryItems: (
+                                                  itemIds, {
+                                                  suggestedName,
+                                                }) =>
+                                                    _handleExportLibraryItems(
+                                                  context,
+                                                  itemIds,
+                                                  suggestedName: suggestedName,
+                                                ),
+                                              ),
+                                            DocumentType.mindmap => MindMapView(
+                                                document: tab,
+                                                workspace: workspace,
+                                              ),
+                                          },
+                                        );
+                                      }).toList(growable: false),
+                                    ),
                             ),
                           ),
 
@@ -1187,6 +1205,94 @@ class _SidebarResizeHandleState extends State<_SidebarResizeHandle> {
                 : (_isHovered
                     ? colorScheme.primary.withValues(alpha: 0.55)
                     : colorScheme.primary.withValues(alpha: 0)),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptyWorkspaceView extends StatelessWidget {
+  const _EmptyWorkspaceView({
+    required this.onCreateWhiteboard,
+    required this.onCreateMindMap,
+  });
+
+  final VoidCallback onCreateWhiteboard;
+  final VoidCallback onCreateMindMap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.slateTokens;
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    return ColoredBox(
+      color: tokens.canvasBackground,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Container(
+                  width: 56,
+                  height: 56,
+                  decoration: BoxDecoration(
+                    color: colorScheme.surfaceContainer,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  alignment: Alignment.center,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.asset(
+                      'assets/logo/slate_logo.png',
+                      width: 36,
+                      height: 36,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, __, ___) => Icon(
+                        Icons.draw_rounded,
+                        size: 26,
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  '暂无打开的画布',
+                  style: textTheme.titleSmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 20),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  alignment: WrapAlignment.center,
+                  children: <Widget>[
+                    Tooltip(
+                      message: PlatformUtils.shortcutHint('N'),
+                      child: FilledButton.tonalIcon(
+                        onPressed: onCreateWhiteboard,
+                        icon: Icon(DocumentType.whiteboard.icon, size: 17),
+                        label: const Text('新建白板'),
+                      ),
+                    ),
+                    Tooltip(
+                      message: PlatformUtils.shortcutHint('Shift+N'),
+                      child: FilledButton.tonalIcon(
+                        onPressed: onCreateMindMap,
+                        icon: Icon(DocumentType.mindmap.icon, size: 17),
+                        label: const Text('新建导图'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),

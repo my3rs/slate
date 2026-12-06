@@ -395,8 +395,8 @@ class WorkspaceController extends ChangeNotifier {
     _viewActions.remove(removed.id);
 
     if (_tabs.isEmpty) {
-      _tabs.add(_createUntitledDocument(DocumentType.whiteboard));
-      _activeIndex = 0;
+      _activeIndex = -1;
+      _isPresentationMode = false;
     } else if (_activeIndex >= _tabs.length) {
       _activeIndex = _tabs.length - 1;
     } else if (index < _activeIndex) {
@@ -427,6 +427,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   void togglePresentationMode() {
+    if (!_isPresentationMode && _tabs.isEmpty) return;
     _isPresentationMode = !_isPresentationMode;
     notifyListeners();
   }

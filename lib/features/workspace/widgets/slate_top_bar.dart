@@ -65,7 +65,9 @@ class SlateTopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final activeType = workspace.activeTab?.type ?? DocumentType.whiteboard;
+    final activeTab = workspace.activeTab;
+    final hasActiveTab = activeTab != null;
+    final activeType = activeTab?.type;
 
     return SizedBox(
       height: kSlateTopBarHeight,
@@ -121,10 +123,12 @@ class SlateTopBar extends StatelessWidget {
             M3ESplitButton<_TopBarMenuAction>(
             icon: Icons.save_outlined,
             label: '保存',
-            primaryTooltip: '保存 (${PlatformUtils.shortcutHint('S')})',
+            primaryTooltip: hasActiveTab
+                ? '保存 (${PlatformUtils.shortcutHint('S')})'
+                : '当前没有打开的画布',
             menuTooltip: '更多',
-            emphasized: workspace.activeTab?.isDirty ?? false,
-            onPrimaryPressed: onSave,
+            emphasized: activeTab?.isDirty ?? false,
+            onPrimaryPressed: hasActiveTab ? onSave : null,
             onSelected: (action) {
               switch (action) {
                 case _TopBarMenuAction.saveAs:
@@ -150,21 +154,23 @@ class SlateTopBar extends StatelessWidget {
               }
             },
             itemBuilder: (context) => <PopupMenuEntry<_TopBarMenuAction>>[
-              slatePopupMenuItem<_TopBarMenuAction>(
-                value: _TopBarMenuAction.saveAs,
-                icon: Icons.save_as_outlined,
-                label: '另存为',
-              ),
+              if (hasActiveTab)
+                slatePopupMenuItem<_TopBarMenuAction>(
+                  value: _TopBarMenuAction.saveAs,
+                  icon: Icons.save_as_outlined,
+                  label: '另存为',
+                ),
               slatePopupMenuItem<_TopBarMenuAction>(
                 value: _TopBarMenuAction.openFile,
                 icon: Icons.folder_open_rounded,
                 label: '打开文件',
               ),
-              slatePopupMenuItem<_TopBarMenuAction>(
-                value: _TopBarMenuAction.exportDocument,
-                icon: Icons.file_download_outlined,
-                label: '导出...',
-              ),
+              if (hasActiveTab)
+                slatePopupMenuItem<_TopBarMenuAction>(
+                  value: _TopBarMenuAction.exportDocument,
+                  icon: Icons.file_download_outlined,
+                  label: '导出...',
+                ),
               if (activeType == DocumentType.whiteboard) ...<PopupMenuEntry<
                   _TopBarMenuAction>>[
                 slatePopupMenuItem<_TopBarMenuAction>(
@@ -188,11 +194,12 @@ class SlateTopBar extends StatelessWidget {
                 ),
               ],
               kSlateMenuDivider,
-              slatePopupMenuItem<_TopBarMenuAction>(
-                value: _TopBarMenuAction.presentation,
-                icon: Icons.slideshow_rounded,
-                label: '演示模式',
-              ),
+              if (hasActiveTab)
+                slatePopupMenuItem<_TopBarMenuAction>(
+                  value: _TopBarMenuAction.presentation,
+                  icon: Icons.slideshow_rounded,
+                  label: '演示模式',
+                ),
               slatePopupMenuItem<_TopBarMenuAction>(
                 value: _TopBarMenuAction.toggleTheme,
                 icon: isDark
