@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:markdraw/markdraw.dart' hide TextAlign;
 
@@ -18,9 +19,22 @@ class SlateImagePayload {
 /// [MarkdrawController] subclass providing Slate-specific whiteboard actions
 /// (grouping, z-order, alignment, locking, secondary-click suppression, etc.).
 class SlateMarkdrawController extends MarkdrawController {
-  SlateMarkdrawController({super.config});
+  SlateMarkdrawController({
+    super.config,
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
 
+  static const int _kDoubleClickMaxMs = 300;
+  static const double _kClickMaxDragDistance = 6.0;
+  static const double _kDoubleClickMaxDistance = 18.0;
+
+  final DateTime Function() _clock;
   bool _suppressSecondaryPointer = false;
+  bool _isPrimaryPointer = true;
+  Offset? _lastPointerDownPosition;
+  bool _downHadSpecialMode = false;
+  DateTime? _lastBlankClickTime;
+  Offset? _lastBlankClickPosition;
 
   /// Whether at least one element is currently selected.
   bool get hasSelection => selectedElements.isNotEmpty;
@@ -52,11 +66,40 @@ class SlateMarkdrawController extends MarkdrawController {
   /// so right-clicking to open a context menu never mutates selection or draws.
   void beginSecondaryPointerSuppression() {
     _suppressSecondaryPointer = true;
+    _clearBlankClickTracking();
   }
 
   /// Ends secondary pointer suppression after pointer up/cancel.
   void endSecondaryPointerSuppression() {
     _suppressSecondaryPointer = false;
+  }
+
+  /// Tracks whether the current pointer gesture was initiated by the primary
+  /// (left) mouse button so middle/auxiliary clicks never trigger left-click
+  /// shortcuts such as double-click-to-type on blank canvas.
+  void setPointerPrimary(bool isPrimary) {
+    _isPrimaryPointer = isPrimary;
+    if (!isPrimary) {
+      _clearBlankClickTracking();
+    }
+  }
+
+  void _clearBlankClickTracking() {
+    _lastBlankClickTime = null;
+    _lastBlankClickPosition = null;
+  }
+
+  /// Switches to the text tool and enters inline text editing at [localPosition].
+  void startTextEditingAtPoint(Offset localPosition) {
+    if (viewMode) return;
+    _clearBlankClickTracking();
+    switchTool(ToolType.text);
+    if (editorState.activeToolType != ToolType.text) return;
+
+    final point = toScene(localPosition);
+    pushHistory();
+    applyResult(activeTool.onPointerDown(point, toolContext));
+    applyResult(activeTool.onPointerUp(point, toolContext));
   }
 
   /// Centers the viewport on [scenePoint] while preserving the current zoom.
@@ -171,6 +214,44 @@ class SlateMarkdrawController extends MarkdrawController {
       context: toolContext,
     );
     if (result == null) return false;
+    if (isSceneChangingResult(result)) {
+      pushHistory();
+    }
+    applyResult(result);
+    return true;
+  }
+
+  /// Exposes a [ToolContext] with an empty clipboard so `MarkdrawEditor`'s
+  /// built-in `SelectTool` does not synchronously paste elements before
+  /// [WhiteboardView] checks the system clipboard for images.
+  @override
+  ToolContext get toolContext {
+    final base = super.toolContext;
+    return ToolContext(
+      scene: base.scene,
+      viewport: base.viewport,
+      selectedIds: base.selectedIds,
+      clipboard: const <Element>[],
+      interactionMode: base.interactionMode,
+      isEditingLinear: base.isEditingLinear,
+      gridSize: base.gridSize,
+      objectsSnapMode: base.objectsSnapMode,
+    );
+  }
+
+  /// Pastes elements from the whiteboard's internal clipboard regardless of
+  /// active tool. Returns true if elements were pasted.
+  bool pasteElements() {
+    if (editorState.clipboard.isEmpty) return false;
+    final result = SelectTool().onKeyEvent(
+      'v',
+      ctrl: true,
+      context: super.toolContext,
+    );
+    if (result == null) return false;
+    if (editorState.activeToolType != ToolType.select) {
+      switchTool(ToolType.select);
+    }
     if (isSceneChangingResult(result)) {
       pushHistory();
     }
@@ -502,11 +583,29 @@ class SlateMarkdrawController extends MarkdrawController {
   }
 
   @override
+  void switchTool(ToolType type) {
+    _clearBlankClickTracking();
+    super.switchTool(type);
+  }
+
+  @override
+  void onPointerSignal(PointerSignalEvent event) {
+    _clearBlankClickTracking();
+    super.onPointerSignal(event);
+  }
+
+  @override
   void onPointerDown(Offset localPosition) {
     if (_suppressSecondaryPointer ||
         editorState.activeToolType == ToolType.laser) {
       return;
     }
+    _lastPointerDownPosition = localPosition;
+    final point = toScene(localPosition);
+    _downHadSpecialMode = linkToElementMode ||
+        isLinkEditorOpen ||
+        editingFrameLabelId != null ||
+        hitTestLinkIcon(point) != null;
     super.onPointerDown(localPosition);
   }
 
@@ -525,6 +624,59 @@ class SlateMarkdrawController extends MarkdrawController {
         editorState.activeToolType == ToolType.laser) {
       return;
     }
+    final wasPrimary = _isPrimaryPointer;
+    final wasSelectTool = editorState.activeToolType == ToolType.select;
+    final downPos = _lastPointerDownPosition;
+    final downHadSpecialMode = _downHadSpecialMode;
+    _isPrimaryPointer = true;
+    _lastPointerDownPosition = null;
+    _downHadSpecialMode = false;
+
     super.onPointerUp(localPosition);
+
+    if (!wasPrimary ||
+        !wasSelectTool ||
+        viewMode ||
+        downHadSpecialMode ||
+        downPos == null) {
+      _clearBlankClickTracking();
+      return;
+    }
+
+    if ((localPosition - downPos).distance > _kClickMaxDragDistance) {
+      _clearBlankClickTracking();
+      return;
+    }
+
+    if (editingTextElementId != null ||
+        editingFrameLabelId != null ||
+        isEditingLinear ||
+        isLinkEditorOpen ||
+        editorState.selectedIds.isNotEmpty) {
+      _clearBlankClickTracking();
+      return;
+    }
+
+    final point = toScene(localPosition);
+    if (hitTestFrameLabel(point) != null ||
+        editorState.scene.getElementAtPoint(point) != null) {
+      _clearBlankClickTracking();
+      return;
+    }
+
+    final now = _clock();
+    final lastTime = _lastBlankClickTime;
+    final lastPos = _lastBlankClickPosition;
+    final isDoubleClick = lastTime != null &&
+        lastPos != null &&
+        now.difference(lastTime).inMilliseconds < _kDoubleClickMaxMs &&
+        (localPosition - lastPos).distance <= _kDoubleClickMaxDistance;
+
+    if (isDoubleClick) {
+      startTextEditingAtPoint(localPosition);
+    } else {
+      _lastBlankClickTime = now;
+      _lastBlankClickPosition = localPosition;
+    }
   }
 }

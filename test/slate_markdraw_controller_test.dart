@@ -1,12 +1,14 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdraw/markdraw.dart' hide TextAlign;
 import 'package:material_ui/material_ui.dart' hide Element, SelectionOverlay;
 import 'package:slate/core/models/document_type.dart';
 import 'package:slate/core/models/tab_document.dart';
 import 'package:slate/core/theme/slate_theme.dart';
+import 'package:slate/core/utils/platform_utils.dart';
 import 'package:slate/features/whiteboard/slate_markdraw_controller.dart';
 import 'package:slate/features/whiteboard/whiteboard_view.dart';
 import 'package:slate/features/whiteboard/widgets/whiteboard_property_panel.dart';
@@ -69,6 +71,159 @@ void main() {
       final textElem =
           controller.editorState.scene.activeElements.first as TextElement;
       expect(textElem.text, 'Hello Slate');
+    });
+
+    test(
+        'double-clicking blank canvas in select tool starts inline text editing with default style and undo support',
+        () {
+      var now = DateTime(2026, 12, 7, 9, 0, 0);
+      final controller = SlateMarkdrawController(clock: () => now);
+      addTearDown(controller.dispose);
+
+      controller.applyStyleChange(
+        const ElementStyle(strokeColor: '#2563eb', fontSize: 28),
+      );
+      controller.applyResult(
+        UpdateViewportResult(
+          const ViewportState(offset: Offset(100, 50), zoom: 2.0),
+        ),
+      );
+
+      // First click on blank canvas
+      controller.onPointerDown(const Offset(200, 120));
+      controller.onPointerUp(const Offset(200, 120));
+      expect(controller.editingTextElementId, isNull);
+      expect(controller.editorState.scene.activeElements, isEmpty);
+
+      // Second click within 300ms and 18px
+      now = now.add(const Duration(milliseconds: 180));
+      controller.onPointerDown(const Offset(202, 121));
+      controller.onPointerUp(const Offset(202, 121));
+
+      expect(controller.editingTextElementId, isNotNull);
+      expect(controller.editorState.activeToolType, ToolType.select);
+      expect(controller.editorState.scene.activeElements, hasLength(1));
+
+      final created =
+          controller.editorState.scene.activeElements.single as TextElement;
+      expect(created.strokeColor, '#2563eb');
+      expect(created.fontSize, 28);
+      // Screen (202, 121) at offset (100, 50), zoom 2.0 -> scene (201, 111) (rounded)
+      expect(created.x, closeTo(201.0, 1e-6));
+      expect(created.y, closeTo(111.0, 1e-6));
+
+      controller.textEditingController.text = '双击输入文字';
+      controller.commitTextEditing();
+
+      expect(controller.editingTextElementId, isNull);
+      final committed =
+          controller.editorState.scene.activeElements.single as TextElement;
+      expect(committed.text, '双击输入文字');
+
+      // Undo removes the newly created text element in a single step
+      controller.undo();
+      expect(controller.editorState.scene.activeElements, isEmpty);
+      controller.redo();
+      expect(controller.editorState.scene.activeElements, hasLength(1));
+    });
+
+    test(
+        'blank-canvas double-click ignores slow, distant, dragged, non-primary, non-select, and viewMode clicks',
+        () {
+      var now = DateTime(2026, 12, 7, 9, 0, 0);
+      final controller = SlateMarkdrawController(clock: () => now);
+      addTearDown(controller.dispose);
+
+      // 1. Slow double-click (>= 300ms)
+      controller.onPointerDown(const Offset(100, 100));
+      controller.onPointerUp(const Offset(100, 100));
+      now = now.add(const Duration(milliseconds: 350));
+      controller.onPointerDown(const Offset(100, 100));
+      controller.onPointerUp(const Offset(100, 100));
+      expect(controller.editingTextElementId, isNull);
+
+      // 2. Distant clicks (> 18px apart)
+      now = now.add(const Duration(milliseconds: 100));
+      controller.onPointerDown(const Offset(250, 250));
+      controller.onPointerUp(const Offset(250, 250));
+      expect(controller.editingTextElementId, isNull);
+
+      // 3. Dragged marquee followed by a click
+      now = now.add(const Duration(milliseconds: 100));
+      controller.onPointerDown(const Offset(300, 300));
+      controller.onPointerMove(const Offset(340, 340), const Offset(40, 40));
+      controller.onPointerUp(const Offset(340, 340));
+      now = now.add(const Duration(milliseconds: 100));
+      controller.onPointerDown(const Offset(340, 340));
+      controller.onPointerUp(const Offset(340, 340));
+      expect(controller.editingTextElementId, isNull);
+
+      // 4. Non-primary (middle) mouse button double-click
+      now = now.add(const Duration(milliseconds: 500));
+      controller.setPointerPrimary(false);
+      controller.onPointerDown(const Offset(400, 400));
+      controller.onPointerUp(const Offset(400, 400));
+      now = now.add(const Duration(milliseconds: 100));
+      controller.setPointerPrimary(false);
+      controller.onPointerDown(const Offset(400, 400));
+      controller.onPointerUp(const Offset(400, 400));
+      expect(controller.editingTextElementId, isNull);
+
+      // 5. Non-select tool (hand)
+      controller.switchTool(ToolType.hand);
+      now = now.add(const Duration(milliseconds: 500));
+      controller.onPointerDown(const Offset(120, 120));
+      controller.onPointerUp(const Offset(120, 120));
+      now = now.add(const Duration(milliseconds: 100));
+      controller.onPointerDown(const Offset(120, 120));
+      controller.onPointerUp(const Offset(120, 120));
+      expect(controller.editingTextElementId, isNull);
+      expect(controller.editorState.activeToolType, ToolType.hand);
+
+      // 6. Finishing a multi-point line via double-click must not spawn text
+      controller.switchTool(ToolType.line);
+      now = now.add(const Duration(milliseconds: 500));
+      controller.onPointerDown(const Offset(50, 50));
+      controller.onPointerUp(const Offset(50, 50));
+      now = now.add(const Duration(milliseconds: 400));
+      controller.onPointerDown(const Offset(150, 50));
+      controller.onPointerUp(const Offset(150, 50));
+      now = now.add(const Duration(milliseconds: 100));
+      controller.onPointerDown(const Offset(150, 50));
+      controller.onPointerUp(const Offset(150, 50));
+      expect(controller.editingTextElementId, isNull);
+      expect(
+        controller.editorState.scene.activeElements.whereType<TextElement>(),
+        isEmpty,
+      );
+
+      // 7. Existing shape double-click edits bound text, not standalone text
+      controller.switchTool(ToolType.rectangle);
+      controller.onPointerDown(const Offset(20, 200));
+      controller.onPointerMove(const Offset(120, 280), const Offset(100, 80));
+      controller.onPointerUp(const Offset(120, 280));
+      expect(controller.editorState.activeToolType, ToolType.select);
+      now = now.add(const Duration(milliseconds: 500));
+      controller.onPointerDown(const Offset(70, 240));
+      controller.onPointerUp(const Offset(70, 240));
+      now = now.add(const Duration(milliseconds: 100));
+      controller.onPointerDown(const Offset(70, 240));
+      controller.onPointerUp(const Offset(70, 240));
+      expect(controller.editingTextElementId, isNotNull);
+      final editing = controller.editorState.scene
+          .getElementById(controller.editingTextElementId!) as TextElement;
+      expect(editing.containerId, isNotNull);
+      controller.cancelTextEditing();
+
+      // 8. View (read-only) mode
+      controller.toggleViewMode();
+      now = now.add(const Duration(milliseconds: 500));
+      controller.onPointerDown(const Offset(450, 450));
+      controller.onPointerUp(const Offset(450, 450));
+      now = now.add(const Duration(milliseconds: 100));
+      controller.onPointerDown(const Offset(450, 450));
+      controller.onPointerUp(const Offset(450, 450));
+      expect(controller.editingTextElementId, isNull);
     });
 
     test('groupSelected and ungroupSelected manage groupIds with undo support',
@@ -620,6 +775,202 @@ void main() {
             .toList();
         expect(images, hasLength(1));
         expect(workspace.activeTab!.isDirty, isTrue);
+      },
+    );
+
+    testWidgets(
+      'WhiteboardView Cmd/Ctrl+V pastes clipboard image and falls back to elements when no image',
+      (tester) async {
+        tester.view.physicalSize = const Size(1200, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final pngBytes = Uint8List.fromList(
+          base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+          ),
+        );
+
+        var clipboardImages = <SlateImagePayload>[
+          SlateImagePayload(bytes: pngBytes, filename: 'pasted.png'),
+        ];
+
+        final workspace = WorkspaceController();
+        addTearDown(workspace.dispose);
+        workspace.createTab(DocumentType.whiteboard);
+        final doc = workspace.activeTab!;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: SlateTheme.light(),
+            builder: (context, child) {
+              // ignore: deprecated_member_use
+              return MaterialUiCompatibilityBridge(child: child!);
+            },
+            home: Scaffold(
+              body: WhiteboardView(
+                document: doc,
+                workspace: workspace,
+                onSave: () {},
+                onSaveAs: () {},
+                onOpen: () {},
+                onExportPng: () {},
+                onExportSvg: () {},
+                onImportLibrary: () {},
+                onExportLibrary: () {},
+                onReadClipboardImages: () async => clipboardImages,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final modifier = PlatformUtils.isMacOS
+            ? LogicalKeyboardKey.metaLeft
+            : LogicalKeyboardKey.controlLeft;
+
+        // 1. Paste image from clipboard via Cmd/Ctrl+V
+        await tester.runAsync(() async {
+          await tester.sendKeyDownEvent(modifier);
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.keyV);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV);
+          await tester.sendKeyUpEvent(modifier);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        });
+        await tester.pumpAndSettle();
+
+        final editor = tester.widget<MarkdrawEditor>(find.byType(MarkdrawEditor));
+        final controller = editor.controller! as SlateMarkdrawController;
+        expect(
+          controller.editorState.scene.activeElements.whereType<ImageElement>(),
+          hasLength(1),
+        );
+        expect(workspace.activeTab!.isDirty, isTrue);
+
+        // 2. When clipboard has no image, Cmd/Ctrl+V falls back to pasting whiteboard elements
+        clipboardImages = const <SlateImagePayload>[];
+        controller.switchTool(ToolType.rectangle);
+        controller.onPointerDown(const Offset(40, 40));
+        controller.onPointerMove(const Offset(140, 110), const Offset(100, 70));
+        controller.onPointerUp(const Offset(140, 110));
+        final rect = controller.editorState.scene.activeElements
+            .whereType<RectangleElement>()
+            .single;
+        controller.applyResult(SetClipboardResult(<Element>[rect]));
+
+        await tester.runAsync(() async {
+          await tester.sendKeyDownEvent(modifier);
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.keyV);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV);
+          await tester.sendKeyUpEvent(modifier);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        });
+        await tester.pumpAndSettle();
+
+        expect(
+          controller.editorState.scene.activeElements
+              .whereType<RectangleElement>(),
+          hasLength(2),
+        );
+      },
+    );
+
+    testWidgets(
+      'WhiteboardView left double-click on blank canvas enters text editing, middle/right do not',
+      (tester) async {
+        tester.view.physicalSize = const Size(1200, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final workspace = WorkspaceController(
+          enableAutoSaveTimer: false,
+          loadPersistedState: false,
+        );
+        addTearDown(workspace.dispose);
+        workspace.createTab(DocumentType.whiteboard);
+        final doc = workspace.activeTab!;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: SlateTheme.light(),
+            builder: (context, child) {
+              // ignore: deprecated_member_use
+              return MaterialUiCompatibilityBridge(child: child!);
+            },
+            home: Scaffold(
+              body: WhiteboardView(
+                document: doc,
+                workspace: workspace,
+                onSave: () {},
+                onSaveAs: () {},
+                onOpen: () {},
+                onExportPng: () {},
+                onExportSvg: () {},
+                onImportLibrary: () {},
+                onExportLibrary: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final editor =
+            tester.widget<MarkdrawEditor>(find.byType(MarkdrawEditor));
+        final controller = editor.controller! as SlateMarkdrawController;
+
+        // Middle mouse button double-click on blank canvas must NOT start text editing
+        final middlePos = const Offset(350, 300);
+        final mid1 = await tester.startGesture(
+          middlePos,
+          kind: PointerDeviceKind.mouse,
+          buttons: kMiddleMouseButton,
+        );
+        await mid1.up();
+        await tester.pump(const Duration(milliseconds: 50));
+        final mid2 = await tester.startGesture(
+          middlePos,
+          kind: PointerDeviceKind.mouse,
+          buttons: kMiddleMouseButton,
+        );
+        await mid2.up();
+        await tester.pump();
+        expect(controller.editingTextElementId, isNull);
+        expect(find.byType(TextEditingOverlay), findsNothing);
+
+        // Left mouse button double-click on blank canvas enters inline text editing
+        final leftPos = const Offset(420, 320);
+        final left1 = await tester.startGesture(
+          leftPos,
+          kind: PointerDeviceKind.mouse,
+          buttons: kPrimaryMouseButton,
+        );
+        await left1.up();
+        await tester.pump(const Duration(milliseconds: 50));
+        final left2 = await tester.startGesture(
+          leftPos,
+          kind: PointerDeviceKind.mouse,
+          buttons: kPrimaryMouseButton,
+        );
+        await left2.up();
+        await tester.pump();
+
+        expect(controller.editingTextElementId, isNotNull);
+        expect(find.byType(TextEditingOverlay), findsOneWidget);
+        expect(workspace.activeTab!.isDirty, isTrue);
+
+        // Type text and commit
+        controller.textEditingController.text = '白板文字';
+        controller.commitTextEditing();
+        await tester.pump();
+
+        expect(controller.editingTextElementId, isNull);
+        expect(find.byType(TextEditingOverlay), findsNothing);
+        final textElem = controller.editorState.scene.activeElements
+            .whereType<TextElement>()
+            .single;
+        expect(textElem.text, '白板文字');
       },
     );
   });

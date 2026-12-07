@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart' hide Element, SelectionOverlay;
 import '../../core/models/tab_document.dart';
 import '../../core/theme/slate_motion.dart';
 import '../../core/theme/slate_tokens.dart';
+import '../../core/utils/clipboard_image_service.dart';
 import '../../core/utils/platform_utils.dart';
 import '../../core/widgets/canvas_floating_bar.dart';
 import '../../core/widgets/canvas_laser_overlay.dart';
@@ -29,6 +30,7 @@ import 'widgets/whiteboard_property_panel.dart';
 
 enum _WhiteboardContextAction {
   insertImage,
+  paste,
   duplicate,
   addToLibrary,
   group,
@@ -59,6 +61,7 @@ class WhiteboardView extends StatefulWidget {
     required this.onExportLibrary,
     this.onExportLibraryItems,
     this.onPickImages,
+    this.onReadClipboardImages,
   });
 
   final TabDocument document;
@@ -73,6 +76,7 @@ class WhiteboardView extends StatefulWidget {
   final Future<void> Function(Set<String> itemIds, {String? suggestedName})?
       onExportLibraryItems;
   final Future<List<SlateImagePayload>> Function()? onPickImages;
+  final Future<List<SlateImagePayload>> Function()? onReadClipboardImages;
 
   @override
   State<WhiteboardView> createState() => _WhiteboardViewState();
@@ -92,6 +96,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
   Brightness? _syncedBrightness;
   bool _isMinimapVisible = false;
   bool _isPickingImages = false;
+  bool _isPasting = false;
   Offset? _lastSecondaryLocalPosition;
 
   @override
@@ -219,6 +224,24 @@ class _WhiteboardViewState extends State<WhiteboardView> {
   }
 
   bool _handleHardwareKey(KeyEvent event) {
+    if (event.logicalKey == LogicalKeyboardKey.keyV) {
+      if (event is! KeyDownEvent) return false;
+      if (!_isActiveWhiteboard() ||
+          widget.workspace.isPresentationMode ||
+          _isEditingText()) {
+        return false;
+      }
+      final hw = HardwareKeyboard.instance;
+      final hasPrimaryModifier = PlatformUtils.isMacOS
+          ? (hw.isMetaPressed && !hw.isControlPressed)
+          : (hw.isControlPressed && !hw.isMetaPressed);
+      if (hasPrimaryModifier && !hw.isShiftPressed && !hw.isAltPressed) {
+        unawaited(_pasteFromClipboard());
+        return true;
+      }
+      return false;
+    }
+
     if (event.logicalKey != LogicalKeyboardKey.space) {
       return false;
     }
@@ -374,6 +397,53 @@ class _WhiteboardViewState extends State<WhiteboardView> {
     }
   }
 
+  Future<List<SlateImagePayload>> _readImagesFromClipboard() async {
+    if (widget.onReadClipboardImages != null) {
+      return widget.onReadClipboardImages!();
+    }
+    final images = await ClipboardImageService.readImages();
+    return images
+        .map(
+          (img) => SlateImagePayload(bytes: img.bytes, filename: img.filename),
+        )
+        .toList(growable: false);
+  }
+
+  Future<void> _pasteFromClipboard({Offset? sceneCenter}) async {
+    if (!mounted || _isPasting || widget.workspace.isPresentationMode) {
+      return;
+    }
+    _isPasting = true;
+    try {
+      final payloads = await _readImagesFromClipboard();
+      if (!mounted) return;
+      if (payloads.isNotEmpty) {
+        final inserted = await _controller.insertImages(
+          payloads,
+          _canvasSize,
+          sceneCenter: sceneCenter,
+        );
+        if (!mounted || inserted.isEmpty) return;
+        widget.workspace.markDirty(widget.document.id);
+        if (inserted.length > 1) {
+          SlateToast.show(context, '已粘贴 ${inserted.length} 张图片');
+        }
+        return;
+      }
+
+      // No image in system clipboard — fall back to pasting copied whiteboard elements.
+      if (_controller.pasteElements()) {
+        widget.workspace.markDirty(widget.document.id);
+      }
+    } catch (e) {
+      if (mounted) {
+        SlateToast.show(context, '粘贴图片失败：$e', isError: true);
+      }
+    } finally {
+      _isPasting = false;
+    }
+  }
+
   void _placeLibraryItem(LibraryItem item) {
     final effectiveSize = (_canvasSize.width > 0 && _canvasSize.height > 0)
         ? _canvasSize
@@ -470,6 +540,12 @@ class _WhiteboardViewState extends State<WhiteboardView> {
           label: '插入图片',
           shortcut: '9',
         ),
+        slatePopupMenuItem<_WhiteboardContextAction>(
+          value: _WhiteboardContextAction.paste,
+          icon: Icons.content_paste_rounded,
+          label: '粘贴',
+          shortcut: '$mod+V',
+        ),
         kSlateMenuDivider,
         slatePopupMenuItem<_WhiteboardContextAction>(
           value: _WhiteboardContextAction.duplicate,
@@ -561,6 +637,12 @@ class _WhiteboardViewState extends State<WhiteboardView> {
             ? _controller.editorState.viewport.screenToScene(localPos)
             : null;
         unawaited(_insertImage(sceneCenter: sceneCenter));
+      case _WhiteboardContextAction.paste:
+        final localPos = _lastSecondaryLocalPosition;
+        final sceneCenter = localPos != null
+            ? _controller.editorState.viewport.screenToScene(localPos)
+            : null;
+        unawaited(_pasteFromClipboard(sceneCenter: sceneCenter));
       case _WhiteboardContextAction.duplicate:
         _controller.duplicateSelected();
       case _WhiteboardContextAction.addToLibrary:
@@ -625,6 +707,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                 onSecondaryTapUp: (globalPosition) {
                   unawaited(_showCanvasContextMenu(globalPosition));
                 },
+                onPointerPrimaryChanged: _controller.setPointerPrimary,
                 child: Listener(
                   behavior: HitTestBehavior.translucent,
                   onPointerDown: (_) {
@@ -982,12 +1065,14 @@ class _SecondaryPointerGuard extends SingleChildRenderObjectWidget {
     required this.onSecondaryPointerDown,
     required this.onSecondaryPointerEnd,
     required this.onSecondaryTapUp,
+    required this.onPointerPrimaryChanged,
     required super.child,
   });
 
   final ValueChanged<Offset> onSecondaryPointerDown;
   final VoidCallback onSecondaryPointerEnd;
   final ValueChanged<Offset> onSecondaryTapUp;
+  final ValueChanged<bool> onPointerPrimaryChanged;
 
   @override
   RenderObject createRenderObject(BuildContext context) {
@@ -995,6 +1080,7 @@ class _SecondaryPointerGuard extends SingleChildRenderObjectWidget {
       onSecondaryPointerDown: onSecondaryPointerDown,
       onSecondaryPointerEnd: onSecondaryPointerEnd,
       onSecondaryTapUp: onSecondaryTapUp,
+      onPointerPrimaryChanged: onPointerPrimaryChanged,
     );
   }
 
@@ -1006,7 +1092,8 @@ class _SecondaryPointerGuard extends SingleChildRenderObjectWidget {
     renderObject
       ..onSecondaryPointerDown = onSecondaryPointerDown
       ..onSecondaryPointerEnd = onSecondaryPointerEnd
-      ..onSecondaryTapUp = onSecondaryTapUp;
+      ..onSecondaryTapUp = onSecondaryTapUp
+      ..onPointerPrimaryChanged = onPointerPrimaryChanged;
   }
 }
 
@@ -1015,11 +1102,13 @@ class _RenderSecondaryPointerGuard extends RenderProxyBox {
     required this.onSecondaryPointerDown,
     required this.onSecondaryPointerEnd,
     required this.onSecondaryTapUp,
+    required this.onPointerPrimaryChanged,
   });
 
   ValueChanged<Offset> onSecondaryPointerDown;
   VoidCallback onSecondaryPointerEnd;
   ValueChanged<Offset> onSecondaryTapUp;
+  ValueChanged<bool> onPointerPrimaryChanged;
 
   int? _activeSecondaryPointer;
 
@@ -1034,10 +1123,15 @@ class _RenderSecondaryPointerGuard extends RenderProxyBox {
 
   @override
   void handleEvent(PointerEvent event, BoxHitTestEntry entry) {
-    if (event is PointerDownEvent &&
-        (event.buttons & kSecondaryMouseButton) != 0) {
-      _activeSecondaryPointer = event.pointer;
-      onSecondaryPointerDown(event.localPosition);
+    if (event is PointerDownEvent) {
+      if ((event.buttons & kSecondaryMouseButton) != 0) {
+        _activeSecondaryPointer = event.pointer;
+        onSecondaryPointerDown(event.localPosition);
+      } else {
+        final isPrimary = event.kind != PointerDeviceKind.mouse ||
+            (event.buttons & kPrimaryMouseButton) != 0;
+        onPointerPrimaryChanged(isPrimary);
+      }
     } else if (event is PointerUpEvent &&
         event.pointer == _activeSecondaryPointer) {
       _activeSecondaryPointer = null;

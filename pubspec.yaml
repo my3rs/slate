@@ -14,6 +14,7 @@ dependencies:
   markdraw: ^0.2.0
   material_ui: ^1.0.0
   mind_map_flutter: ^1.1.1
+  super_clipboard: ^0.9.1
 
 dev_dependencies:
   flutter_test:

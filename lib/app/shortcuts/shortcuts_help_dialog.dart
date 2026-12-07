@@ -67,6 +67,7 @@ class ShortcutsHelpDialog extends StatelessWidget {
                         const ('R / E / D / F', '矩形 / 椭圆 / 菱形 / 画框'),
                         const ('L / A / P / T', '直线 / 箭头 / 画笔 / 文本'),
                         const ('9 / K', '插入图片 / 激光笔'),
+                        ('$mod+V', '粘贴图片 / 元素'),
                         ('$mod+G / $mod+⇧+G', '编组 / 取消编组'),
                         ('$mod+[ / $mod+]', '下移 / 上移图层'),
                         ('$mod+D / $mod+⇧+L', '复制副本 / 锁定解锁'),
