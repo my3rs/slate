@@ -9,7 +9,6 @@ import 'package:material_ui/material_ui.dart';
 import '../core/models/document_type.dart';
 import '../core/models/tab_document.dart';
 import '../core/theme/slate_motion.dart';
-import '../core/widgets/slate_text_prompt_dialog.dart';
 import '../core/widgets/slate_toast.dart';
 import '../core/widgets/window_chrome.dart';
 import '../core/theme/slate_tokens.dart';
@@ -19,6 +18,7 @@ import '../data/remote/webdav_client.dart';
 import '../features/mindmap/mindmap_view.dart';
 import '../features/whiteboard/whiteboard_view.dart';
 import '../features/workspace/widgets/slate_export_dialog.dart';
+import '../features/workspace/widgets/slate_save_document_dialog.dart';
 import '../features/workspace/widgets/slate_settings_dialog.dart';
 import '../features/workspace/widgets/slate_sidebar.dart';
 import '../features/workspace/widgets/slate_top_bar.dart';
@@ -28,6 +28,18 @@ import 'shortcuts/shortcuts_help_dialog.dart';
 enum _CloseDirtyTabDecision { cancel, discard, saveAndClose }
 
 enum _RemoteConflictDecision { cancel, saveAsCopy, overwriteRemote }
+
+class _PreparedSaveTarget {
+  const _PreparedSaveTarget({
+    this.saveAs = false,
+    this.suggestedFileName,
+    this.initialDirectory,
+  });
+
+  final bool saveAs;
+  final String? suggestedFileName;
+  final String? initialDirectory;
+}
 
 /// Main desktop workspace shell coordinating shortcuts, sidebar, multi-tab
 /// preservation, unsaved-change protection, WebDAV conflict resolution,
@@ -222,36 +234,47 @@ class _SlateShellState extends State<SlateShell> {
     }
   }
 
-  /// Prompts for a filename on first save when the active storage mode has a
-  /// target directory (WebDAV profile or bound local folder).
-  Future<bool> _ensureSaveTarget(
+  /// Prompts for a filename and target folder on first save when the active
+  /// storage mode has a workspace directory (local folder or WebDAV profile).
+  Future<_PreparedSaveTarget?> _ensureSaveTarget(
     BuildContext context,
     TabDocument tab, {
     required bool saveAs,
   }) async {
-    if (saveAs) return true;
+    if (saveAs) return const _PreparedSaveTarget(saveAs: true);
     final hasTarget = tab.isRemote || (tab.filePath?.isNotEmpty ?? false);
-    if (hasTarget) return true;
+    if (hasTarget) return const _PreparedSaveTarget();
 
     final targetLabel = workspace.currentSaveTargetLabel;
-    if (targetLabel == null) return true;
+    if (targetLabel == null) return const _PreparedSaveTarget();
 
-    final name = await SlateTextPromptDialog.show(
+    final selection = await SlateSaveDocumentDialog.show(
       context,
-      title: '保存${tab.type.displayName}',
-      subtitle: '保存至：$targetLabel',
-      labelText: '文件名',
-      suffixText: tab.type.defaultExtension,
-      initialValue: tab.title,
-      selectAllOnOpen: true,
-      confirmLabel: '保存',
+      workspace: workspace,
+      document: tab,
     );
-    if (name == null || name.trim().isEmpty) return false;
+    if (selection == null) return null;
 
-    if (workspace.storageSourceMode == StorageSourceMode.webdav) {
-      return workspace.bindTabToCurrentRemote(tab.id, name.trim());
+    if (selection.kind == SlateSaveTargetKind.systemPicker) {
+      return _PreparedSaveTarget(
+        saveAs: true,
+        suggestedFileName: '${selection.fileName}${tab.type.defaultExtension}',
+        initialDirectory: selection.initialDirectory,
+      );
     }
-    return workspace.bindTabToCurrentLocalFolder(tab.id, name.trim());
+
+    final bound = workspace.storageSourceMode == StorageSourceMode.webdav
+        ? workspace.bindTabToRemoteFolder(
+            tab.id,
+            selection.fileName,
+            remoteSubPath: selection.folderPath,
+          )
+        : workspace.bindTabToLocalFolder(
+            tab.id,
+            selection.fileName,
+            folderPath: selection.folderPath,
+          );
+    return bound ? const _PreparedSaveTarget() : null;
   }
 
   Future<void> _handleSave(BuildContext context, {bool saveAs = false}) async {
@@ -260,9 +283,14 @@ class _SlateShellState extends State<SlateShell> {
     if (activeTab == null) return;
     _isSaving = true;
     try {
-      final ready = await _ensureSaveTarget(context, activeTab, saveAs: saveAs);
-      if (!ready || !context.mounted) return;
-      final msg = await workspace.saveActiveTab(saveAs: saveAs);
+      final prepared =
+          await _ensureSaveTarget(context, activeTab, saveAs: saveAs);
+      if (prepared == null || !context.mounted) return;
+      final msg = await workspace.saveActiveTab(
+        saveAs: prepared.saveAs,
+        suggestedFileName: prepared.suggestedFileName,
+        initialDirectory: prepared.initialDirectory,
+      );
       if (msg != null && context.mounted) {
         _showFeedback(context, msg);
       }
@@ -465,10 +493,15 @@ class _SlateShellState extends State<SlateShell> {
 
       for (final tab in unsavedTabs) {
         if (!mounted) return AppExitResponse.cancel;
-        final ready = await _ensureSaveTarget(context, tab, saveAs: false);
-        if (!ready || !mounted) return AppExitResponse.cancel;
+        final prepared = await _ensureSaveTarget(context, tab, saveAs: false);
+        if (prepared == null || !mounted) return AppExitResponse.cancel;
         try {
-          final savedMsg = await workspace.saveTabById(tab.id);
+          final savedMsg = await workspace.saveTabById(
+            tab.id,
+            saveAs: prepared.saveAs,
+            suggestedFileName: prepared.suggestedFileName,
+            initialDirectory: prepared.initialDirectory,
+          );
           if (savedMsg == null) {
             return AppExitResponse.cancel;
           }
@@ -540,10 +573,15 @@ class _SlateShellState extends State<SlateShell> {
     }
 
     if (!context.mounted) return;
-    final ready = await _ensureSaveTarget(context, tab, saveAs: false);
-    if (!ready || !context.mounted) return;
+    final prepared = await _ensureSaveTarget(context, tab, saveAs: false);
+    if (prepared == null || !context.mounted) return;
     try {
-      final savedMsg = await workspace.saveTabById(tab.id);
+      final savedMsg = await workspace.saveTabById(
+        tab.id,
+        saveAs: prepared.saveAs,
+        suggestedFileName: prepared.suggestedFileName,
+        initialDirectory: prepared.initialDirectory,
+      );
       if (savedMsg != null) {
         final currentIdx = workspace.tabs.indexWhere((t) => t.id == tab.id);
         if (currentIdx != -1) {

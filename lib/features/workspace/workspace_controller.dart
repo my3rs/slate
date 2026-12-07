@@ -292,9 +292,14 @@ class WorkspaceController extends ChangeNotifier {
     return _localSubPath.isEmpty ? rootName : '$rootName/$_localSubPath';
   }
 
-  /// Binds an untitled tab to a filename inside the currently browsed local folder.
-  bool bindTabToCurrentLocalFolder(String tabId, String baseName) {
-    final folder = _currentLocalDirPath;
+  /// Binds an untitled tab to a filename inside [folderPath] (or the currently
+  /// browsed local folder when omitted).
+  bool bindTabToLocalFolder(
+    String tabId,
+    String baseName, {
+    String? folderPath,
+  }) {
+    final folder = folderPath ?? _currentLocalDirPath;
     final idx = _tabs.indexWhere((t) => t.id == tabId);
     if (folder == null || folder.isEmpty || idx == -1) return false;
 
@@ -302,6 +307,12 @@ class WorkspaceController extends ChangeNotifier {
     final cleanName = baseName.trim().isEmpty
         ? tab.type.defaultUntitledName
         : baseName.trim();
+    if (cleanName == '.' ||
+        cleanName == '..' ||
+        cleanName.contains('/') ||
+        cleanName.contains(r'\')) {
+      throw ArgumentError('文件名称无效');
+    }
     final fileName = '$cleanName${tab.type.defaultExtension}';
     final sep = Platform.pathSeparator;
     final normalizedFolder =
@@ -316,8 +327,18 @@ class WorkspaceController extends ChangeNotifier {
     return true;
   }
 
-  /// Binds an untitled tab to a filename inside the currently browsed WebDAV folder.
-  bool bindTabToCurrentRemote(String tabId, String baseName) {
+  /// Binds an untitled tab to a filename inside the currently browsed local folder.
+  bool bindTabToCurrentLocalFolder(String tabId, String baseName) {
+    return bindTabToLocalFolder(tabId, baseName);
+  }
+
+  /// Binds an untitled tab to a filename inside [remoteSubPath] (or the
+  /// currently browsed WebDAV folder when omitted).
+  bool bindTabToRemoteFolder(
+    String tabId,
+    String baseName, {
+    String? remoteSubPath,
+  }) {
     final profile = activeWebdavProfile;
     final idx = _tabs.indexWhere((t) => t.id == tabId);
     if (profile == null || idx == -1) return false;
@@ -326,9 +347,16 @@ class WorkspaceController extends ChangeNotifier {
     final cleanName = baseName.trim().isEmpty
         ? tab.type.defaultUntitledName
         : baseName.trim();
+    if (cleanName == '.' ||
+        cleanName == '..' ||
+        cleanName.contains('/') ||
+        cleanName.contains(r'\')) {
+      throw ArgumentError('文件名称无效');
+    }
     final fileName = '$cleanName${tab.type.defaultExtension}';
+    final targetSubPath = _trimRemoteSlashes(remoteSubPath ?? _remoteSubPath);
     final remotePath =
-        _remoteSubPath.isEmpty ? fileName : '$_remoteSubPath/$fileName';
+        targetSubPath.isEmpty ? fileName : '$targetSubPath/$fileName';
 
     _tabs[idx] = tab.copyWith(
       title: cleanName,
@@ -338,6 +366,32 @@ class WorkspaceController extends ChangeNotifier {
     );
     notifyListeners();
     return true;
+  }
+
+  /// Binds an untitled tab to a filename inside the currently browsed WebDAV folder.
+  bool bindTabToCurrentRemote(String tabId, String baseName) {
+    return bindTabToRemoteFolder(tabId, baseName);
+  }
+
+  /// Lists immediate subdirectories inside a local [folderPath].
+  Future<List<WorkspaceFileEntry>> listLocalSubdirectories(
+    String folderPath,
+  ) async {
+    final entries = await _fileRepository.listWorkspaceFiles(folderPath);
+    return entries.where((e) => e.isDirectory).toList(growable: false);
+  }
+
+  /// Lists immediate subdirectories inside a WebDAV [relativePath].
+  Future<List<WebDavRemoteEntry>> listRemoteSubdirectories(
+    String relativePath,
+  ) async {
+    final profile = activeWebdavProfile;
+    if (profile == null) return const <WebDavRemoteEntry>[];
+    final entries = await _webdavClient.listFiles(
+      profile,
+      subPath: _trimRemoteSlashes(relativePath),
+    );
+    return entries.where((e) => e.isDirectory).toList(growable: false);
   }
 
   /// Creates a new document pre-bound to the currently browsed local folder.
@@ -1154,6 +1208,8 @@ class WorkspaceController extends ChangeNotifier {
   Future<String?> saveActiveTab({
     bool saveAs = false,
     bool forceRemoteOverwrite = false,
+    String? suggestedFileName,
+    String? initialDirectory,
   }) async {
     final tab = activeTab;
     if (tab == null) return null;
@@ -1161,6 +1217,8 @@ class WorkspaceController extends ChangeNotifier {
       tab.id,
       saveAs: saveAs,
       forceRemoteOverwrite: forceRemoteOverwrite,
+      suggestedFileName: suggestedFileName,
+      initialDirectory: initialDirectory,
     );
   }
 
@@ -1168,6 +1226,8 @@ class WorkspaceController extends ChangeNotifier {
     String tabId, {
     bool saveAs = false,
     bool forceRemoteOverwrite = false,
+    String? suggestedFileName,
+    String? initialDirectory,
   }) async {
     final idx = _tabs.indexWhere((t) => t.id == tabId);
     if (idx == -1) return null;
@@ -1194,8 +1254,9 @@ class WorkspaceController extends ChangeNotifier {
 
     String? targetPath = saveAs ? null : tab.filePath;
     targetPath ??= await _fileRepository.pickSavePath(
-      suggestedFileName: tab.suggestedFileName,
+      suggestedFileName: suggestedFileName ?? tab.suggestedFileName,
       type: tab.type,
+      initialDirectory: initialDirectory ?? _resolveInitialSaveDirectory(tab),
     );
     if (targetPath == null || targetPath.isEmpty) return null;
 
@@ -1212,12 +1273,62 @@ class WorkspaceController extends ChangeNotifier {
       );
     }
     _recordRecentFile(targetPath);
-    if (_workspaceFolderPath != null &&
-        targetPath.startsWith(_workspaceFolderPath!)) {
+    if (_isPathInsideWorkspace(targetPath)) {
+      _expandLocalAncestorsForFile(targetPath);
       unawaited(refreshWorkspaceFiles());
     }
     notifyListeners();
     return '已保存 $updatedTitle';
+  }
+
+  String? _resolveInitialSaveDirectory(TabDocument tab) {
+    final filePath = tab.filePath;
+    if (filePath != null && filePath.isNotEmpty) {
+      final sepIdx = filePath.lastIndexOf(RegExp(r'[\\/]'));
+      if (sepIdx > 0) {
+        return filePath.substring(0, sepIdx);
+      }
+    }
+    return _currentLocalDirPath;
+  }
+
+  bool _isPathInsideWorkspace(String path) {
+    final root = _workspaceFolderPath;
+    if (root == null || root.isEmpty) return false;
+    final normalizedRoot =
+        root.replaceAll('\\', '/').replaceFirst(RegExp(r'/+$'), '');
+    final normalizedPath = path.replaceAll('\\', '/');
+    return normalizedPath == normalizedRoot ||
+        normalizedPath.startsWith('$normalizedRoot/');
+  }
+
+  void _expandLocalAncestorsForFile(String filePath) {
+    final root = _workspaceFolderPath;
+    if (root == null || root.isEmpty) return;
+    final trimmedRoot = root.replaceFirst(RegExp(r'[\\/]+$'), '');
+    final sepIdx = filePath.lastIndexOf(RegExp(r'[\\/]'));
+    if (sepIdx <= trimmedRoot.length) return;
+
+    final parentDir = filePath.substring(0, sepIdx);
+    final rel = parentDir.substring(trimmedRoot.length + 1);
+    final sep = Platform.pathSeparator;
+    var current = trimmedRoot;
+    for (final segment in rel.split(RegExp(r'[\\/]'))) {
+      if (segment.isEmpty) continue;
+      current = '$current$sep$segment';
+      _expandedLocalFolders.add(current);
+    }
+  }
+
+  void _expandRemoteAncestorsForFile(String remotePath) {
+    final cleaned = _trimRemoteSlashes(remotePath);
+    final segments = cleaned.split('/')..removeWhere((s) => s.isEmpty);
+    if (segments.length <= 1) return;
+    var current = '';
+    for (var i = 0; i < segments.length - 1; i++) {
+      current = current.isEmpty ? segments[i] : '$current/${segments[i]}';
+      _expandedRemoteFolders.add(current);
+    }
   }
 
   Future<String> _saveRemoteTab({
@@ -1274,6 +1385,7 @@ class WorkspaceController extends ChangeNotifier {
           isDirty: false,
         ),
       );
+      _expandRemoteAncestorsForFile(remotePath);
       unawaited(refreshRemoteFiles());
       return '已保存并同步至内网 NAS：${tab.title}';
     } on WebDavConflictException {

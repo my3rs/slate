@@ -277,11 +277,13 @@ class LocalFileRepository {
   Future<String?> pickSavePath({
     required String suggestedFileName,
     required DocumentType type,
+    String? initialDirectory,
   }) async {
     final allowedExt = type == DocumentType.whiteboard ? 'excalidraw' : 'json';
     final selectedPath = await FilePicker.platform.saveFile(
       dialogTitle: '保存${type.displayName}',
       fileName: suggestedFileName,
+      initialDirectory: initialDirectory,
       type: FileType.custom,
       allowedExtensions: <String>[allowedExt],
     );
