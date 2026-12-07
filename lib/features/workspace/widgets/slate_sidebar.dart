@@ -14,6 +14,7 @@ import '../../../core/widgets/window_chrome.dart';
 import '../../../data/remote/webdav_client.dart';
 import '../../../data/storage/local_file_repository.dart';
 import '../workspace_controller.dart';
+import 'slate_move_target_dialog.dart';
 
 enum _SidebarCreateAction {
   whiteboard,
@@ -22,13 +23,38 @@ enum _SidebarCreateAction {
 }
 
 enum _SidebarFileMenuAction {
+  moveTo,
   rename,
   delete,
 }
 
 enum _SidebarFolderMenuAction {
+  createWhiteboard,
+  createMindMap,
   createSubfolder,
+  moveTo,
   rename,
+}
+
+@immutable
+class _SidebarDragPayload {
+  const _SidebarDragPayload({
+    required this.path,
+    required this.name,
+    required this.icon,
+    required this.isDirectory,
+    required this.isRemote,
+    this.localEntry,
+    this.remoteEntry,
+  });
+
+  final String path;
+  final String name;
+  final IconData icon;
+  final bool isDirectory;
+  final bool isRemote;
+  final WorkspaceFileEntry? localEntry;
+  final WebDavRemoteEntry? remoteEntry;
 }
 
 /// Unified docked M3E navigation side panel extending all the way to the top
@@ -187,6 +213,180 @@ class _SlateSidebarState extends State<SlateSidebar>
         SlateToast.show(context, '创建文件夹失败：$e', isError: true);
       }
     }
+  }
+
+  Future<void> _handleCreateDocumentInFolder(
+    BuildContext context, {
+    required DocumentType type,
+    required bool isWebDav,
+    required String folderPath,
+    required String folderDisplayName,
+  }) async {
+    final name = await SlateTextPromptDialog.show(
+      context,
+      title: '新建${type.displayName}',
+      subtitle: '位置：$folderDisplayName',
+      labelText: '文件名',
+      suffixText: type.defaultExtension,
+      initialValue: type.defaultUntitledName,
+      selectAllOnOpen: true,
+      confirmLabel: '创建',
+    );
+    if (name == null || !context.mounted) return;
+    final clean = name.trim();
+    if (clean.isEmpty) return;
+
+    try {
+      if (isWebDav) {
+        workspace.createRemoteTab(type, clean, remoteSubPath: folderPath);
+      } else {
+        workspace.createLocalTabInFolder(type, clean, folderPath: folderPath);
+      }
+    } catch (e) {
+      if (context.mounted) {
+        SlateToast.show(context, '新建${type.displayName}失败：$e', isError: true);
+      }
+    }
+  }
+
+  static String _localParentDir(String path) {
+    final trimmed = path.replaceFirst(RegExp(r'[\\/]+$'), '');
+    final sepIdx = trimmed.lastIndexOf(RegExp(r'[\\/]'));
+    return sepIdx <= 0 ? '' : trimmed.substring(0, sepIdx);
+  }
+
+  static String _remoteParentSubPath(String relativePath) {
+    var clean = relativePath.trim();
+    while (clean.startsWith('/')) {
+      clean = clean.substring(1);
+    }
+    while (clean.endsWith('/')) {
+      clean = clean.substring(0, clean.length - 1);
+    }
+    final slashIdx = clean.lastIndexOf('/');
+    return slashIdx == -1 ? '' : clean.substring(0, slashIdx);
+  }
+
+  static String _normalizeComparePath(String path, {required bool isRemote}) {
+    if (isRemote) {
+      var clean = path.trim();
+      while (clean.startsWith('/')) {
+        clean = clean.substring(1);
+      }
+      while (clean.endsWith('/')) {
+        clean = clean.substring(0, clean.length - 1);
+      }
+      return clean;
+    }
+    return path.replaceAll('\\', '/').replaceFirst(RegExp(r'/+$'), '');
+  }
+
+  bool _canDropOnTarget(
+    _SidebarDragPayload payload, {
+    required String targetFolderPath,
+    required bool isRemote,
+  }) {
+    if (payload.isRemote != isRemote) return false;
+    final normSource =
+        _normalizeComparePath(payload.path, isRemote: isRemote);
+    final normTarget =
+        _normalizeComparePath(targetFolderPath, isRemote: isRemote);
+    if (normSource == normTarget) return false;
+    if (payload.isDirectory && normTarget.startsWith('$normSource/')) {
+      return false;
+    }
+    final currentParent = isRemote
+        ? _remoteParentSubPath(payload.path)
+        : _localParentDir(payload.path);
+    final normParent =
+        _normalizeComparePath(currentParent, isRemote: isRemote);
+    return normParent != normTarget;
+  }
+
+  Future<void> _executeMove(
+    BuildContext context, {
+    required _SidebarDragPayload payload,
+    required String targetFolderPath,
+  }) async {
+    try {
+      final String msg;
+      if (payload.isRemote) {
+        final entry = payload.remoteEntry;
+        if (entry == null) return;
+        msg = payload.isDirectory
+            ? await workspace.moveRemoteFolder(entry, targetFolderPath)
+            : await workspace.moveRemoteFile(entry, targetFolderPath);
+      } else {
+        msg = payload.isDirectory
+            ? await workspace.moveLocalFolder(payload.path, targetFolderPath)
+            : await workspace.moveLocalFile(payload.path, targetFolderPath);
+      }
+      if (context.mounted) {
+        SlateToast.show(context, msg, duration: const Duration(seconds: 2));
+      }
+    } catch (e) {
+      if (context.mounted) {
+        SlateToast.show(context, '移动失败：$e', isError: true);
+      }
+    }
+  }
+
+  Future<void> _handleMoveLocalEntry(
+    BuildContext context,
+    WorkspaceFileEntry entry,
+  ) async {
+    final targetDir = await SlateMoveTargetDialog.show(
+      context,
+      workspace: workspace,
+      itemName: entry.name,
+      isDirectory: entry.isDirectory,
+      currentParentPath: _localParentDir(entry.path),
+      excludeSubtreePath: entry.isDirectory ? entry.path : null,
+    );
+    if (targetDir == null || !context.mounted) return;
+    await _executeMove(
+      context,
+      payload: _SidebarDragPayload(
+        path: entry.path,
+        name: entry.name,
+        icon: entry.isDirectory
+            ? Icons.folder_outlined
+            : (entry.type ?? DocumentType.whiteboard).icon,
+        isDirectory: entry.isDirectory,
+        isRemote: false,
+        localEntry: entry,
+      ),
+      targetFolderPath: targetDir,
+    );
+  }
+
+  Future<void> _handleMoveRemoteEntry(
+    BuildContext context,
+    WebDavRemoteEntry entry,
+  ) async {
+    final targetSubPath = await SlateMoveTargetDialog.show(
+      context,
+      workspace: workspace,
+      itemName: entry.name,
+      isDirectory: entry.isDirectory,
+      currentParentPath: _remoteParentSubPath(entry.relativePath),
+      excludeSubtreePath: entry.isDirectory ? entry.relativePath : null,
+    );
+    if (targetSubPath == null || !context.mounted) return;
+    await _executeMove(
+      context,
+      payload: _SidebarDragPayload(
+        path: entry.relativePath,
+        name: entry.name,
+        icon: entry.isDirectory
+            ? Icons.folder_outlined
+            : (entry.type ?? DocumentType.whiteboard).icon,
+        isDirectory: entry.isDirectory,
+        isRemote: true,
+        remoteEntry: entry,
+      ),
+      targetFolderPath: targetSubPath,
+    );
   }
 
   Future<void> _handleRenameLocalFolder(
@@ -569,20 +769,75 @@ class _SlateSidebarState extends State<SlateSidebar>
       ),
     );
 
-    if (draggable) {
-      return SizedBox(
-        height: height,
-        child: Stack(
-          children: <Widget>[
-            const Positioned.fill(
-              child: WindowDragArea(child: SizedBox.expand()),
+    final headerWidget = draggable
+        ? SizedBox(
+            height: height,
+            child: Stack(
+              children: <Widget>[
+                const Positioned.fill(
+                  child: WindowDragArea(child: SizedBox.expand()),
+                ),
+                headerContent,
+              ],
             ),
-            headerContent,
-          ],
-        ),
-      );
-    }
-    return headerContent;
+          )
+        : headerContent;
+
+    final rootTargetPath = isWebDav ? '' : (folderPath ?? '');
+    final canDropToRoot = isWebDav ? profile != null : rootTargetPath.isNotEmpty;
+    if (!canDropToRoot) return headerWidget;
+
+    return DragTarget<_SidebarDragPayload>(
+      onWillAcceptWithDetails: (details) => _canDropOnTarget(
+        details.data,
+        targetFolderPath: rootTargetPath,
+        isRemote: isWebDav,
+      ),
+      onAcceptWithDetails: (details) => _executeMove(
+        context,
+        payload: details.data,
+        targetFolderPath: rootTargetPath,
+      ),
+      builder: (context, candidateData, rejectedData) {
+        final isDropHovered = candidateData.isNotEmpty;
+        return AnimatedContainer(
+          duration: SlateMotion.resolveDuration(
+            context,
+            duration: SlateMotion.fastDuration,
+          ),
+          curve: SlateMotion.effectsCurve,
+          decoration: BoxDecoration(
+            color: isDropHovered
+                ? colorScheme.primaryContainer.withValues(alpha: 0.65)
+                : Colors.transparent,
+            border: isDropHovered
+                ? Border(
+                    bottom: BorderSide(color: colorScheme.primary, width: 1.5),
+                  )
+                : null,
+          ),
+          child: headerWidget,
+        );
+      },
+    );
+  }
+
+  Widget _wrapDraggable(
+    BuildContext context, {
+    required _SidebarDragPayload payload,
+    required Widget child,
+  }) {
+    return Draggable<_SidebarDragPayload>(
+      data: payload,
+      dragAnchorStrategy: pointerDragAnchorStrategy,
+      maxSimultaneousDrags: 1,
+      feedback: _SidebarDragFeedback(
+        title: payload.name,
+        icon: payload.icon,
+      ),
+      childWhenDragging: Opacity(opacity: 0.36, child: child),
+      child: child,
+    );
   }
 
   Widget _buildLocalTreeEntry(
@@ -594,24 +849,66 @@ class _SlateSidebarState extends State<SlateSidebar>
     if (entry.isDirectory) {
       final isExpanded = workspace.isLocalFolderExpanded(entry.path);
       final isLoading = workspace.isLocalFolderLoading(entry.path);
+      final payload = _SidebarDragPayload(
+        path: entry.path,
+        name: entry.name,
+        icon: Icons.folder_outlined,
+        isDirectory: true,
+        isRemote: false,
+        localEntry: entry,
+      );
       return Column(
         key: ValueKey<String>('local_folder_node:${entry.path}'),
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          _SidebarFolderTile(
-            key: ValueKey<String>('local_folder:${entry.path}'),
-            title: entry.name,
-            depth: depth,
-            isExpanded: isExpanded,
-            isLoading: isLoading,
-            onTap: () => workspace.toggleLocalFolderExpanded(entry.path),
-            onCreateSubfolder: () => _handleCreateFolder(
-              context,
-              isWebDav: false,
-              parentPath: entry.path,
+          DragTarget<_SidebarDragPayload>(
+            onWillAcceptWithDetails: (details) => _canDropOnTarget(
+              details.data,
+              targetFolderPath: entry.path,
+              isRemote: false,
             ),
-            onRename: () => _handleRenameLocalFolder(context, entry),
+            onAcceptWithDetails: (details) => _executeMove(
+              context,
+              payload: details.data,
+              targetFolderPath: entry.path,
+            ),
+            builder: (context, candidateData, rejectedData) {
+              return _wrapDraggable(
+                context,
+                payload: payload,
+                child: _SidebarFolderTile(
+                  key: ValueKey<String>('local_folder:${entry.path}'),
+                  title: entry.name,
+                  depth: depth,
+                  isExpanded: isExpanded,
+                  isLoading: isLoading,
+                  isDropTarget: candidateData.isNotEmpty,
+                  onTap: () => workspace.toggleLocalFolderExpanded(entry.path),
+                  onCreateWhiteboard: () => _handleCreateDocumentInFolder(
+                    context,
+                    type: DocumentType.whiteboard,
+                    isWebDav: false,
+                    folderPath: entry.path,
+                    folderDisplayName: entry.name,
+                  ),
+                  onCreateMindMap: () => _handleCreateDocumentInFolder(
+                    context,
+                    type: DocumentType.mindmap,
+                    isWebDav: false,
+                    folderPath: entry.path,
+                    folderDisplayName: entry.name,
+                  ),
+                  onCreateSubfolder: () => _handleCreateFolder(
+                    context,
+                    isWebDav: false,
+                    parentPath: entry.path,
+                  ),
+                  onMoveTo: () => _handleMoveLocalEntry(context, entry),
+                  onRename: () => _handleRenameLocalFolder(context, entry),
+                ),
+              );
+            },
           ),
           _SidebarCollapsibleSubtree(
             isExpanded: isExpanded && !isLoading,
@@ -634,16 +931,29 @@ class _SlateSidebarState extends State<SlateSidebar>
       );
     }
 
-    return _SidebarFileTile(
-      key: ValueKey<String>('local_file:${entry.path}'),
-      title: entry.name,
-      icon: (entry.type ?? DocumentType.whiteboard).icon,
-      depth: depth,
-      alignWithTree: true,
-      isSelected: entry.path == activePath,
-      onTap: () => onOpenFilePath(entry.path),
-      onRename: () => _handleRenameLocalFile(context, entry),
-      onDelete: () => _handleDeleteLocalFile(context, entry),
+    final fileIcon = (entry.type ?? DocumentType.whiteboard).icon;
+    return _wrapDraggable(
+      context,
+      payload: _SidebarDragPayload(
+        path: entry.path,
+        name: entry.name,
+        icon: fileIcon,
+        isDirectory: false,
+        isRemote: false,
+        localEntry: entry,
+      ),
+      child: _SidebarFileTile(
+        key: ValueKey<String>('local_file:${entry.path}'),
+        title: entry.name,
+        icon: fileIcon,
+        depth: depth,
+        alignWithTree: true,
+        isSelected: entry.path == activePath,
+        onTap: () => onOpenFilePath(entry.path),
+        onMoveTo: () => _handleMoveLocalEntry(context, entry),
+        onRename: () => _handleRenameLocalFile(context, entry),
+        onDelete: () => _handleDeleteLocalFile(context, entry),
+      ),
     );
   }
 
@@ -656,24 +966,67 @@ class _SlateSidebarState extends State<SlateSidebar>
     if (entry.isDirectory) {
       final isExpanded = workspace.isRemoteFolderExpanded(entry.relativePath);
       final isLoading = workspace.isRemoteFolderLoading(entry.relativePath);
+      final payload = _SidebarDragPayload(
+        path: entry.relativePath,
+        name: entry.name,
+        icon: Icons.folder_outlined,
+        isDirectory: true,
+        isRemote: true,
+        remoteEntry: entry,
+      );
       return Column(
         key: ValueKey<String>('remote_folder_node:${entry.relativePath}'),
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          _SidebarFolderTile(
-            key: ValueKey<String>('remote_folder:${entry.relativePath}'),
-            title: entry.name,
-            depth: depth,
-            isExpanded: isExpanded,
-            isLoading: isLoading,
-            onTap: () => workspace.toggleRemoteFolderExpanded(entry.relativePath),
-            onCreateSubfolder: () => _handleCreateFolder(
-              context,
-              isWebDav: true,
-              parentPath: entry.relativePath,
+          DragTarget<_SidebarDragPayload>(
+            onWillAcceptWithDetails: (details) => _canDropOnTarget(
+              details.data,
+              targetFolderPath: entry.relativePath,
+              isRemote: true,
             ),
-            onRename: () => _handleRenameRemoteFolder(context, entry),
+            onAcceptWithDetails: (details) => _executeMove(
+              context,
+              payload: details.data,
+              targetFolderPath: entry.relativePath,
+            ),
+            builder: (context, candidateData, rejectedData) {
+              return _wrapDraggable(
+                context,
+                payload: payload,
+                child: _SidebarFolderTile(
+                  key: ValueKey<String>('remote_folder:${entry.relativePath}'),
+                  title: entry.name,
+                  depth: depth,
+                  isExpanded: isExpanded,
+                  isLoading: isLoading,
+                  isDropTarget: candidateData.isNotEmpty,
+                  onTap: () =>
+                      workspace.toggleRemoteFolderExpanded(entry.relativePath),
+                  onCreateWhiteboard: () => _handleCreateDocumentInFolder(
+                    context,
+                    type: DocumentType.whiteboard,
+                    isWebDav: true,
+                    folderPath: entry.relativePath,
+                    folderDisplayName: entry.name,
+                  ),
+                  onCreateMindMap: () => _handleCreateDocumentInFolder(
+                    context,
+                    type: DocumentType.mindmap,
+                    isWebDav: true,
+                    folderPath: entry.relativePath,
+                    folderDisplayName: entry.name,
+                  ),
+                  onCreateSubfolder: () => _handleCreateFolder(
+                    context,
+                    isWebDav: true,
+                    parentPath: entry.relativePath,
+                  ),
+                  onMoveTo: () => _handleMoveRemoteEntry(context, entry),
+                  onRename: () => _handleRenameRemoteFolder(context, entry),
+                ),
+              );
+            },
           ),
           _SidebarCollapsibleSubtree(
             isExpanded: isExpanded && !isLoading,
@@ -701,16 +1054,29 @@ class _SlateSidebarState extends State<SlateSidebar>
       );
     }
 
-    return _SidebarFileTile(
-      key: ValueKey<String>('remote_file:${entry.relativePath}'),
-      title: entry.name,
-      icon: (entry.type ?? DocumentType.whiteboard).icon,
-      depth: depth,
-      alignWithTree: true,
-      isSelected: entry.relativePath == activeRemotePath,
-      onTap: () => onOpenRemoteEntry(entry),
-      onRename: () => _handleRenameRemoteFile(context, entry),
-      onDelete: () => _handleDeleteRemoteEntry(context, entry),
+    final fileIcon = (entry.type ?? DocumentType.whiteboard).icon;
+    return _wrapDraggable(
+      context,
+      payload: _SidebarDragPayload(
+        path: entry.relativePath,
+        name: entry.name,
+        icon: fileIcon,
+        isDirectory: false,
+        isRemote: true,
+        remoteEntry: entry,
+      ),
+      child: _SidebarFileTile(
+        key: ValueKey<String>('remote_file:${entry.relativePath}'),
+        title: entry.name,
+        icon: fileIcon,
+        depth: depth,
+        alignWithTree: true,
+        isSelected: entry.relativePath == activeRemotePath,
+        onTap: () => onOpenRemoteEntry(entry),
+        onMoveTo: () => _handleMoveRemoteEntry(context, entry),
+        onRename: () => _handleRenameRemoteFile(context, entry),
+        onDelete: () => _handleDeleteRemoteEntry(context, entry),
+      ),
     );
   }
 
@@ -776,50 +1142,80 @@ class _SlateSidebarState extends State<SlateSidebar>
 
     final entries = workspace.workspaceFiles;
 
-    return _SidebarRefreshListShell(
-      isRefreshing: _isLocalRefreshing,
-      child: AnimatedSwitcher(
-        duration: SlateMotion.resolveDuration(
-          context,
-          duration: SlateMotion.fastDuration,
-        ),
-        switchInCurve: SlateMotion.effectsCurve,
-        switchOutCurve: SlateMotion.effectsCurve,
-        child: entries.isEmpty
-            ? Align(
-                key: const ValueKey<String>('local_empty'),
-                alignment: Alignment.topLeft,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                  child: Text(
-                    '暂无文件',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                  ),
-                ),
-              )
-            : ListView.builder(
-                key: const ValueKey<String>('local_list'),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 2,
-                ),
-                itemCount: entries.length,
-                itemBuilder: (context, index) {
-                  return _SidebarRefreshStaggerItem(
-                    animation: _listRevealController,
-                    index: index,
-                    child: _buildLocalTreeEntry(
-                      context,
-                      entries[index],
-                      0,
-                      activePath,
-                    ),
-                  );
-                },
-              ),
+    return DragTarget<_SidebarDragPayload>(
+      onWillAcceptWithDetails: (details) => _canDropOnTarget(
+        details.data,
+        targetFolderPath: folderPath,
+        isRemote: false,
       ),
+      onAcceptWithDetails: (details) => _executeMove(
+        context,
+        payload: details.data,
+        targetFolderPath: folderPath,
+      ),
+      builder: (context, candidateData, rejectedData) {
+        final isRootDropHovered = candidateData.isNotEmpty;
+        return AnimatedContainer(
+          duration: SlateMotion.resolveDuration(
+            context,
+            duration: SlateMotion.fastDuration,
+          ),
+          curve: SlateMotion.effectsCurve,
+          decoration: BoxDecoration(
+            color: isRootDropHovered
+                ? colorScheme.primaryContainer.withValues(alpha: 0.22)
+                : Colors.transparent,
+          ),
+          child: _SidebarRefreshListShell(
+            isRefreshing: _isLocalRefreshing,
+            child: AnimatedSwitcher(
+              duration: SlateMotion.resolveDuration(
+                context,
+                duration: SlateMotion.fastDuration,
+              ),
+              switchInCurve: SlateMotion.effectsCurve,
+              switchOutCurve: SlateMotion.effectsCurve,
+              child: entries.isEmpty
+                  ? Align(
+                      key: const ValueKey<String>('local_empty'),
+                      alignment: Alignment.topLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                        child: Text(
+                          '暂无文件',
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodySmall
+                              ?.copyWith(
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      key: const ValueKey<String>('local_list'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 2,
+                      ),
+                      itemCount: entries.length,
+                      itemBuilder: (context, index) {
+                        return _SidebarRefreshStaggerItem(
+                          animation: _listRevealController,
+                          index: index,
+                          child: _buildLocalTreeEntry(
+                            context,
+                            entries[index],
+                            0,
+                            activePath,
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -918,58 +1314,86 @@ class _SlateSidebarState extends State<SlateSidebar>
             ),
           ),
         Expanded(
-          child: AnimatedSwitcher(
-            duration: SlateMotion.resolveDuration(
-              context,
-              duration: SlateMotion.fastDuration,
+          child: DragTarget<_SidebarDragPayload>(
+            onWillAcceptWithDetails: (details) => _canDropOnTarget(
+              details.data,
+              targetFolderPath: '',
+              isRemote: true,
             ),
-            switchInCurve: SlateMotion.effectsCurve,
-            switchOutCurve: SlateMotion.effectsCurve,
-            child: workspace.isRemoteLoading && entries.isEmpty
-                ? const Center(
-                    key: ValueKey<String>('remote_initial_loading'),
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : entries.isEmpty
-                    ? Align(
-                        key: const ValueKey<String>('remote_empty'),
-                        alignment: Alignment.topLeft,
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                          child: Text(
-                            '暂无文件',
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodySmall
-                                ?.copyWith(
-                                  color: colorScheme.onSurfaceVariant,
+            onAcceptWithDetails: (details) => _executeMove(
+              context,
+              payload: details.data,
+              targetFolderPath: '',
+            ),
+            builder: (context, candidateData, rejectedData) {
+              final isRootDropHovered = candidateData.isNotEmpty;
+              return AnimatedContainer(
+                duration: SlateMotion.resolveDuration(
+                  context,
+                  duration: SlateMotion.fastDuration,
+                ),
+                curve: SlateMotion.effectsCurve,
+                decoration: BoxDecoration(
+                  color: isRootDropHovered
+                      ? colorScheme.primaryContainer.withValues(alpha: 0.22)
+                      : Colors.transparent,
+                ),
+                child: AnimatedSwitcher(
+                  duration: SlateMotion.resolveDuration(
+                    context,
+                    duration: SlateMotion.fastDuration,
+                  ),
+                  switchInCurve: SlateMotion.effectsCurve,
+                  switchOutCurve: SlateMotion.effectsCurve,
+                  child: workspace.isRemoteLoading && entries.isEmpty
+                      ? const Center(
+                          key: ValueKey<String>('remote_initial_loading'),
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : entries.isEmpty
+                          ? Align(
+                              key: const ValueKey<String>('remote_empty'),
+                              alignment: Alignment.topLeft,
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                                child: Text(
+                                  '暂无文件',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
                                 ),
-                          ),
-                        ),
-                      )
-                    : _SidebarRefreshListShell(
-                        key: const ValueKey<String>('remote_list'),
-                        isRefreshing: workspace.isRemoteLoading,
-                        child: ListView.builder(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 2,
-                          ),
-                          itemCount: entries.length,
-                          itemBuilder: (context, index) {
-                            return _SidebarRefreshStaggerItem(
-                              animation: _listRevealController,
-                              index: index,
-                              child: _buildRemoteTreeEntry(
-                                context,
-                                entries[index],
-                                0,
-                                activeRemotePath,
                               ),
-                            );
-                          },
-                        ),
-                      ),
+                            )
+                          : _SidebarRefreshListShell(
+                              key: const ValueKey<String>('remote_list'),
+                              isRefreshing: workspace.isRemoteLoading,
+                              child: ListView.builder(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 2,
+                                ),
+                                itemCount: entries.length,
+                                itemBuilder: (context, index) {
+                                  return _SidebarRefreshStaggerItem(
+                                    animation: _listRevealController,
+                                    index: index,
+                                    child: _buildRemoteTreeEntry(
+                                      context,
+                                      entries[index],
+                                      0,
+                                      activeRemotePath,
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                ),
+              );
+            },
           ),
         ),
       ],
@@ -1260,6 +1684,57 @@ class _SidebarFolderLeadingIndicatorState
   }
 }
 
+class _SidebarDragFeedback extends StatelessWidget {
+  const _SidebarDragFeedback({
+    required this.title,
+    required this.icon,
+  });
+
+  final String title;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final tokens = context.slateTokens;
+
+    return Material(
+      color: colorScheme.surfaceContainerHigh,
+      elevation: 4,
+      shadowColor: colorScheme.shadow.withValues(alpha: 0.22),
+      borderRadius: BorderRadius.circular(tokens.pillRadius),
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 210),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(tokens.pillRadius),
+          border: Border.all(
+            color: colorScheme.primary.withValues(alpha: 0.45),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(icon, size: 15, color: colorScheme.primary),
+            const SizedBox(width: 7),
+            Flexible(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: colorScheme.onSurface,
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _SidebarFolderTile extends StatelessWidget {
   const _SidebarFolderTile({
     super.key,
@@ -1268,7 +1743,11 @@ class _SidebarFolderTile extends StatelessWidget {
     required this.isExpanded,
     required this.isLoading,
     required this.onTap,
+    this.isDropTarget = false,
+    this.onCreateWhiteboard,
+    this.onCreateMindMap,
     this.onCreateSubfolder,
+    this.onMoveTo,
     this.onRename,
   });
 
@@ -1277,20 +1756,38 @@ class _SidebarFolderTile extends StatelessWidget {
   final bool isExpanded;
   final bool isLoading;
   final VoidCallback onTap;
+  final bool isDropTarget;
+  final VoidCallback? onCreateWhiteboard;
+  final VoidCallback? onCreateMindMap;
   final VoidCallback? onCreateSubfolder;
+  final VoidCallback? onMoveTo;
   final VoidCallback? onRename;
 
   Future<void> _showContextMenu(
     BuildContext context,
     Offset globalPosition,
   ) async {
-    final createCallback = onCreateSubfolder;
+    final createWhiteboardCallback = onCreateWhiteboard;
+    final createMindMapCallback = onCreateMindMap;
+    final createSubfolderCallback = onCreateSubfolder;
+    final moveToCallback = onMoveTo;
     final renameCallback = onRename;
-    if (createCallback == null && renameCallback == null) return;
+    if (createWhiteboardCallback == null &&
+        createMindMapCallback == null &&
+        createSubfolderCallback == null &&
+        moveToCallback == null &&
+        renameCallback == null) {
+      return;
+    }
 
     final overlay =
         Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
+
+    final hasCreateSection = createWhiteboardCallback != null ||
+        createMindMapCallback != null ||
+        createSubfolderCallback != null;
+    final hasManageSection = moveToCallback != null || renameCallback != null;
 
     final action = await showMenu<_SidebarFolderMenuAction>(
       context: context,
@@ -1301,11 +1798,30 @@ class _SidebarFolderTile extends StatelessWidget {
         Offset.zero & overlay.size,
       ),
       items: <PopupMenuEntry<_SidebarFolderMenuAction>>[
-        if (createCallback != null)
+        if (createWhiteboardCallback != null)
+          slatePopupMenuItem<_SidebarFolderMenuAction>(
+            value: _SidebarFolderMenuAction.createWhiteboard,
+            icon: Icons.draw_rounded,
+            label: '新建白板',
+          ),
+        if (createMindMapCallback != null)
+          slatePopupMenuItem<_SidebarFolderMenuAction>(
+            value: _SidebarFolderMenuAction.createMindMap,
+            icon: Icons.account_tree_rounded,
+            label: '新建导图',
+          ),
+        if (createSubfolderCallback != null)
           slatePopupMenuItem<_SidebarFolderMenuAction>(
             value: _SidebarFolderMenuAction.createSubfolder,
             icon: Icons.create_new_folder_outlined,
             label: '新建子文件夹',
+          ),
+        if (hasCreateSection && hasManageSection) kSlateMenuDivider,
+        if (moveToCallback != null)
+          slatePopupMenuItem<_SidebarFolderMenuAction>(
+            value: _SidebarFolderMenuAction.moveTo,
+            icon: Icons.drive_file_move_outlined,
+            label: '移动到',
           ),
         if (renameCallback != null)
           slatePopupMenuItem<_SidebarFolderMenuAction>(
@@ -1317,8 +1833,14 @@ class _SidebarFolderTile extends StatelessWidget {
     );
     if (!context.mounted) return;
     switch (action) {
+      case _SidebarFolderMenuAction.createWhiteboard:
+        createWhiteboardCallback?.call();
+      case _SidebarFolderMenuAction.createMindMap:
+        createMindMapCallback?.call();
       case _SidebarFolderMenuAction.createSubfolder:
-        createCallback?.call();
+        createSubfolderCallback?.call();
+      case _SidebarFolderMenuAction.moveTo:
+        moveToCallback?.call();
       case _SidebarFolderMenuAction.rename:
         renameCallback?.call();
       case null:
@@ -1331,7 +1853,11 @@ class _SidebarFolderTile extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final tokens = context.slateTokens;
     final leftPadding = 8.0 + depth * 14.0;
-    final hasContextMenu = onCreateSubfolder != null || onRename != null;
+    final hasContextMenu = onCreateWhiteboard != null ||
+        onCreateMindMap != null ||
+        onCreateSubfolder != null ||
+        onMoveTo != null ||
+        onRename != null;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 1.5),
@@ -1339,64 +1865,88 @@ class _SidebarFolderTile extends StatelessWidget {
         onSecondaryTapUp: !hasContextMenu
             ? null
             : (details) => _showContextMenu(context, details.globalPosition),
-        child: Material(
-          type: MaterialType.transparency,
-          child: InkWell(
-            onTap: onTap,
+        child: AnimatedContainer(
+          duration: SlateMotion.resolveDuration(
+            context,
+            duration: SlateMotion.fastDuration,
+          ),
+          curve: SlateMotion.effectsCurve,
+          decoration: BoxDecoration(
+            color: isDropTarget
+                ? colorScheme.primaryContainer.withValues(alpha: 0.78)
+                : Colors.transparent,
             borderRadius: BorderRadius.circular(tokens.pillRadius),
-            splashFactory: NoSplash.splashFactory,
-            splashColor: Colors.transparent,
-            hoverColor: colorScheme.onSurface.withValues(alpha: 0.06),
-            highlightColor: Colors.transparent,
-            focusColor: Colors.transparent,
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(leftPadding, 7, 10, 7),
-              child: Row(
-                children: <Widget>[
-                  _SidebarFolderLeadingIndicator(
-                    isExpanded: isExpanded,
-                    isLoading: isLoading,
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 2),
-                  AnimatedSwitcher(
-                    duration: SlateMotion.resolveDuration(
-                      context,
-                      duration: SlateMotion.fastDuration,
+            border: isDropTarget
+                ? Border.all(color: colorScheme.primary, width: 1.5)
+                : null,
+          ),
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(tokens.pillRadius),
+              splashFactory: NoSplash.splashFactory,
+              splashColor: Colors.transparent,
+              hoverColor: colorScheme.onSurface.withValues(alpha: 0.06),
+              highlightColor: Colors.transparent,
+              focusColor: Colors.transparent,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(leftPadding, 7, 10, 7),
+                child: Row(
+                  children: <Widget>[
+                    _SidebarFolderLeadingIndicator(
+                      isExpanded: isExpanded,
+                      isLoading: isLoading,
+                      color: isDropTarget
+                          ? colorScheme.primary
+                          : colorScheme.onSurfaceVariant,
                     ),
-                    switchInCurve: SlateMotion.effectsCurve,
-                    switchOutCurve: SlateMotion.effectsCurve,
-                    transitionBuilder: (child, animation) {
-                      return FadeTransition(
-                        opacity: animation,
-                        child: ScaleTransition(
-                          scale: Tween<double>(begin: 0.85, end: 1.0)
-                              .animate(animation),
-                          child: child,
-                        ),
-                      );
-                    },
-                    child: Icon(
-                      isExpanded
-                          ? Icons.folder_open_outlined
-                          : Icons.folder_outlined,
-                      key: ValueKey<bool>(isExpanded),
-                      size: 16,
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      title,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                            color: colorScheme.onSurface,
-                            fontWeight: FontWeight.w500,
+                    const SizedBox(width: 2),
+                    AnimatedSwitcher(
+                      duration: SlateMotion.resolveDuration(
+                        context,
+                        duration: SlateMotion.fastDuration,
+                      ),
+                      switchInCurve: SlateMotion.effectsCurve,
+                      switchOutCurve: SlateMotion.effectsCurve,
+                      transitionBuilder: (child, animation) {
+                        return FadeTransition(
+                          opacity: animation,
+                          child: ScaleTransition(
+                            scale: Tween<double>(begin: 0.85, end: 1.0)
+                                .animate(animation),
+                            child: child,
                           ),
+                        );
+                      },
+                      child: Icon(
+                        isExpanded || isDropTarget
+                            ? Icons.folder_open_outlined
+                            : Icons.folder_outlined,
+                        key: ValueKey<bool>(isExpanded || isDropTarget),
+                        size: 16,
+                        color: isDropTarget
+                            ? colorScheme.primary
+                            : colorScheme.onSurfaceVariant,
+                      ),
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        title,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                              color: isDropTarget
+                                  ? colorScheme.onPrimaryContainer
+                                  : colorScheme.onSurface,
+                              fontWeight: isDropTarget
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                            ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1415,6 +1965,7 @@ class _SidebarFileTile extends StatelessWidget {
     required this.onTap,
     this.depth = 0,
     this.alignWithTree = false,
+    this.onMoveTo,
     this.onRename,
     this.onDelete,
   });
@@ -1425,6 +1976,7 @@ class _SidebarFileTile extends StatelessWidget {
   final VoidCallback onTap;
   final int depth;
   final bool alignWithTree;
+  final VoidCallback? onMoveTo;
   final VoidCallback? onRename;
   final VoidCallback? onDelete;
 
@@ -1432,9 +1984,14 @@ class _SidebarFileTile extends StatelessWidget {
     BuildContext context,
     Offset globalPosition,
   ) async {
+    final moveToCallback = onMoveTo;
     final renameCallback = onRename;
     final deleteCallback = onDelete;
-    if (renameCallback == null && deleteCallback == null) return;
+    if (moveToCallback == null &&
+        renameCallback == null &&
+        deleteCallback == null) {
+      return;
+    }
 
     final overlay =
         Overlay.of(context).context.findRenderObject() as RenderBox?;
@@ -1450,6 +2007,12 @@ class _SidebarFileTile extends StatelessWidget {
         Offset.zero & overlay.size,
       ),
       items: <PopupMenuEntry<_SidebarFileMenuAction>>[
+        if (moveToCallback != null)
+          slatePopupMenuItem<_SidebarFileMenuAction>(
+            value: _SidebarFileMenuAction.moveTo,
+            icon: Icons.drive_file_move_outlined,
+            label: '移动到',
+          ),
         if (renameCallback != null)
           slatePopupMenuItem<_SidebarFileMenuAction>(
             value: _SidebarFileMenuAction.rename,
@@ -1467,6 +2030,8 @@ class _SidebarFileTile extends StatelessWidget {
     );
     if (!context.mounted) return;
     switch (action) {
+      case _SidebarFileMenuAction.moveTo:
+        moveToCallback?.call();
       case _SidebarFileMenuAction.rename:
         renameCallback?.call();
       case _SidebarFileMenuAction.delete:
@@ -1481,7 +2046,8 @@ class _SidebarFileTile extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final tokens = context.slateTokens;
     final radius = isSelected ? tokens.selectedMorphRadius : 18.0;
-    final hasContextMenu = onRename != null || onDelete != null;
+    final hasContextMenu =
+        onMoveTo != null || onRename != null || onDelete != null;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 1.5),

@@ -394,9 +394,14 @@ class WorkspaceController extends ChangeNotifier {
     return entries.where((e) => e.isDirectory).toList(growable: false);
   }
 
-  /// Creates a new document pre-bound to the currently browsed local folder.
-  void createLocalTabInFolder(DocumentType type, String baseName) {
-    final folder = _currentLocalDirPath;
+  /// Creates a new document pre-bound to [folderPath] (or the currently browsed
+  /// local folder when omitted).
+  void createLocalTabInFolder(
+    DocumentType type,
+    String baseName, {
+    String? folderPath,
+  }) {
+    final folder = folderPath ?? _currentLocalDirPath;
     if (folder == null || folder.isEmpty) {
       createTab(type);
       return;
@@ -404,6 +409,12 @@ class WorkspaceController extends ChangeNotifier {
     final cleanName = baseName.trim().isEmpty
         ? type.defaultUntitledName
         : baseName.trim();
+    if (cleanName == '.' ||
+        cleanName == '..' ||
+        cleanName.contains('/') ||
+        cleanName.contains(r'\')) {
+      throw ArgumentError('文件名称无效');
+    }
     final fileName = '$cleanName${type.defaultExtension}';
     final sep = Platform.pathSeparator;
     final normalizedFolder =
@@ -950,6 +961,124 @@ class WorkspaceController extends ChangeNotifier {
     return '已重命名为「$clean」';
   }
 
+  /// Moves a remote file on the active WebDAV server into [targetSubPath]
+  /// (empty string = root), updates cache and open tabs, and refreshes.
+  Future<String> moveRemoteFile(
+    WebDavRemoteEntry entry,
+    String targetSubPath,
+  ) async {
+    final profile = activeWebdavProfile;
+    if (profile == null) {
+      throw const WebDavException('请先配置 WebDAV 连接');
+    }
+    if (entry.isDirectory) {
+      throw const WebDavException('目标不是文件');
+    }
+
+    final cleanOld = _trimRemoteSlashes(entry.relativePath);
+    final cleanTarget = _trimRemoteSlashes(targetSubPath);
+    final fileName = cleanOld.split('/').last;
+    final newRelPath = cleanTarget.isEmpty ? fileName : '$cleanTarget/$fileName';
+
+    if (newRelPath == cleanOld) {
+      return '文件已在目标文件夹中';
+    }
+
+    await _webdavClient.move(
+      profile,
+      cleanOld,
+      newRelPath,
+      isDirectory: false,
+    );
+    await _remoteCacheStore.rename(profile.id, cleanOld, newRelPath);
+
+    for (var i = 0; i < _tabs.length; i++) {
+      final tab = _tabs[i];
+      if (tab.remoteProfileId == profile.id && tab.remotePath == cleanOld) {
+        _tabs[i] = tab.copyWith(remotePath: newRelPath);
+      }
+    }
+    _expandRemoteAncestorsForFile(newRelPath);
+    notifyListeners();
+    await refreshRemoteFiles();
+    return '已移动「${entry.name}」';
+  }
+
+  /// Moves a remote folder on the active WebDAV server into [targetParentSubPath]
+  /// (empty string = root), updates cache, expanded state, and open tabs.
+  Future<String> moveRemoteFolder(
+    WebDavRemoteEntry entry,
+    String targetParentSubPath,
+  ) async {
+    final profile = activeWebdavProfile;
+    if (profile == null) {
+      throw const WebDavException('请先配置 WebDAV 连接');
+    }
+    if (!entry.isDirectory) {
+      throw const WebDavException('目标不是文件夹');
+    }
+
+    final cleanOld = _trimRemoteSlashes(entry.relativePath);
+    final cleanTarget = _trimRemoteSlashes(targetParentSubPath);
+    if (cleanTarget == cleanOld || cleanTarget.startsWith('$cleanOld/')) {
+      throw const WebDavException('不能将文件夹移动到自身或其子文件夹中');
+    }
+
+    final folderName = cleanOld.split('/').last;
+    final newRelPath =
+        cleanTarget.isEmpty ? folderName : '$cleanTarget/$folderName';
+    if (newRelPath == cleanOld) {
+      return '文件夹已在目标位置';
+    }
+
+    await _webdavClient.move(
+      profile,
+      cleanOld,
+      newRelPath,
+      isDirectory: true,
+    );
+    await _remoteCacheStore.renamePrefix(profile.id, cleanOld, newRelPath);
+
+    final remappedSubPath =
+        _remapRemotePath(_remoteSubPath, cleanOld, newRelPath);
+    if (remappedSubPath != null) {
+      _remoteSubPath = remappedSubPath;
+    }
+
+    final remappedExpanded = <String>{};
+    for (final path in _expandedRemoteFolders) {
+      remappedExpanded
+          .add(_remapRemotePath(path, cleanOld, newRelPath) ?? path);
+    }
+    _expandedRemoteFolders
+      ..clear()
+      ..addAll(remappedExpanded);
+
+    final remappedChildren = <String, List<WebDavRemoteEntry>>{};
+    for (final item in _remoteFolderChildren.entries) {
+      final key = _remapRemotePath(item.key, cleanOld, newRelPath) ?? item.key;
+      remappedChildren[key] = item.value;
+    }
+    _remoteFolderChildren
+      ..clear()
+      ..addAll(remappedChildren);
+
+    for (var i = 0; i < _tabs.length; i++) {
+      final tab = _tabs[i];
+      if (tab.remoteProfileId == profile.id && tab.remotePath != null) {
+        final remapped =
+            _remapRemotePath(tab.remotePath!, cleanOld, newRelPath);
+        if (remapped != null) {
+          _tabs[i] = tab.copyWith(remotePath: remapped);
+        }
+      }
+    }
+    _expandRemoteAncestorsForFile(newRelPath);
+    notifyListeners();
+    await refreshRemoteFiles();
+    return '已移动文件夹「${entry.name}」';
+  }
+
   Future<void> refreshRemoteFiles() async {
     final profile = activeWebdavProfile;
     if (profile == null) {
@@ -1102,16 +1231,27 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   /// Creates a new blank document bound to the active WebDAV profile & subfolder.
-  void createRemoteTab(DocumentType type, String baseName) {
+  void createRemoteTab(
+    DocumentType type,
+    String baseName, {
+    String? remoteSubPath,
+  }) {
     final profile = activeWebdavProfile;
     if (profile == null) return;
 
     final cleanName = baseName.trim().isEmpty
         ? type.defaultUntitledName
         : baseName.trim();
+    if (cleanName == '.' ||
+        cleanName == '..' ||
+        cleanName.contains('/') ||
+        cleanName.contains(r'\')) {
+      throw ArgumentError('文件名称无效');
+    }
     final fileName = '$cleanName${type.defaultExtension}';
+    final targetSubPath = _trimRemoteSlashes(remoteSubPath ?? _remoteSubPath);
     final remotePath =
-        _remoteSubPath.isEmpty ? fileName : '$_remoteSubPath/$fileName';
+        targetSubPath.isEmpty ? fileName : '$targetSubPath/$fileName';
     _sequence += 1;
     final doc = TabDocument(
       id: 'tab_$_sequence',
@@ -1775,6 +1915,113 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
     await refreshWorkspaceFiles();
     return '已重命名为「$displayName」';
+  }
+
+  /// Moves a local file on disk into [targetDirPath], updates recent files and
+  /// open tabs, expands target ancestors, and refreshes the workspace tree.
+  Future<String> moveLocalFile(String sourcePath, String targetDirPath) async {
+    final newPath = await _fileRepository.moveFile(sourcePath, targetDirPath);
+    final fileName = newPath.split(RegExp(r'[\\/]')).last;
+    final displayName = LocalFileRepository.stripKnownExtension(fileName);
+
+    if (newPath == sourcePath.replaceFirst(RegExp(r'[\\/]+$'), '')) {
+      return '文件已在目标文件夹中';
+    }
+
+    if (_recentFilePaths.contains(sourcePath)) {
+      final updated = <String>[];
+      for (final p in _recentFilePaths) {
+        final next = p == sourcePath ? newPath : p;
+        if (!updated.contains(next)) {
+          updated.add(next);
+        }
+      }
+      _recentFilePaths = updated;
+      unawaited(_persistState());
+    }
+
+    for (var i = 0; i < _tabs.length; i++) {
+      final tab = _tabs[i];
+      if (tab.filePath == sourcePath) {
+        _tabs[i] = tab.copyWith(filePath: newPath);
+      }
+    }
+
+    if (_isPathInsideWorkspace(newPath)) {
+      _expandLocalAncestorsForFile(newPath);
+    }
+    notifyListeners();
+    await refreshWorkspaceFiles();
+    return '已移动「$displayName」';
+  }
+
+  /// Moves a local folder on disk into [targetParentDirPath], updates expanded
+  /// folder state, recent files, and open tabs, and refreshes the workspace tree.
+  Future<String> moveLocalFolder(
+    String sourceDirPath,
+    String targetParentDirPath,
+  ) async {
+    final trimmedOld = sourceDirPath.replaceFirst(RegExp(r'[\\/]+$'), '');
+    final newPath = await _fileRepository.moveDirectory(
+      trimmedOld,
+      targetParentDirPath,
+    );
+    final displayName = newPath.split(RegExp(r'[\\/]')).last;
+
+    if (newPath == trimmedOld) {
+      return '文件夹已在目标位置';
+    }
+
+    final remappedExpanded = <String>{};
+    for (final p in _expandedLocalFolders) {
+      remappedExpanded.add(_remapLocalPath(p, trimmedOld, newPath) ?? p);
+    }
+    _expandedLocalFolders
+      ..clear()
+      ..addAll(remappedExpanded);
+
+    final remappedChildren = <String, List<WorkspaceFileEntry>>{};
+    for (final item in _localFolderChildren.entries) {
+      final key = _remapLocalPath(item.key, trimmedOld, newPath) ?? item.key;
+      remappedChildren[key] = item.value;
+    }
+    _localFolderChildren
+      ..clear()
+      ..addAll(remappedChildren);
+
+    var recentChanged = false;
+    final updatedRecent = <String>[];
+    for (final p in _recentFilePaths) {
+      final remapped = _remapLocalPath(p, trimmedOld, newPath);
+      if (remapped != null) {
+        recentChanged = true;
+      }
+      final next = remapped ?? p;
+      if (!updatedRecent.contains(next)) {
+        updatedRecent.add(next);
+      }
+    }
+    if (recentChanged) {
+      _recentFilePaths = updatedRecent;
+      unawaited(_persistState());
+    }
+
+    for (var i = 0; i < _tabs.length; i++) {
+      final tab = _tabs[i];
+      if (tab.filePath != null) {
+        final remapped = _remapLocalPath(tab.filePath!, trimmedOld, newPath);
+        if (remapped != null) {
+          _tabs[i] = tab.copyWith(filePath: remapped);
+        }
+      }
+    }
+
+    if (_isPathInsideWorkspace(newPath)) {
+      _expandLocalAncestorsForFile(newPath);
+    }
+    notifyListeners();
+    await refreshWorkspaceFiles();
+    return '已移动文件夹「$displayName」';
   }
 
   static String _trimRemoteSlashes(String path) {

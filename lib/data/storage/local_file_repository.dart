@@ -273,6 +273,75 @@ class LocalFileRepository {
     return newPath;
   }
 
+  /// Moves a local document file at [sourcePath] into [targetDirPath].
+  /// Returns the new full file path.
+  Future<String> moveFile(String sourcePath, String targetDirPath) async {
+    final trimmedSource = sourcePath.replaceFirst(RegExp(r'[\\/]+$'), '');
+    final trimmedTargetDir = targetDirPath.replaceFirst(RegExp(r'[\\/]+$'), '');
+    final file = File(trimmedSource);
+    if (!await file.exists()) {
+      throw StateError('原文件不存在');
+    }
+    final targetDir = Directory(trimmedTargetDir);
+    if (!await targetDir.exists()) {
+      throw StateError('目标文件夹不存在');
+    }
+
+    final fileName = trimmedSource.split(RegExp(r'[\\/]')).last;
+    final sep = Platform.pathSeparator;
+    final newPath = '$trimmedTargetDir$sep$fileName';
+    if (newPath == trimmedSource) return trimmedSource;
+
+    if (trimmedSource.toLowerCase() != newPath.toLowerCase() &&
+        await FileSystemEntity.type(newPath, followLinks: false) !=
+            FileSystemEntityType.notFound) {
+      final displayName = stripKnownExtension(fileName);
+      throw StateError('目标文件夹中已存在同名文件「$displayName」');
+    }
+
+    await file.rename(newPath);
+    return newPath;
+  }
+
+  /// Moves a local directory at [sourceDirPath] into [targetParentDirPath].
+  /// Returns the new full directory path.
+  Future<String> moveDirectory(
+    String sourceDirPath,
+    String targetParentDirPath,
+  ) async {
+    final trimmedSource = sourceDirPath.replaceFirst(RegExp(r'[\\/]+$'), '');
+    final trimmedTargetParent =
+        targetParentDirPath.replaceFirst(RegExp(r'[\\/]+$'), '');
+    final dir = Directory(trimmedSource);
+    if (!await dir.exists()) {
+      throw StateError('原文件夹不存在');
+    }
+    final targetParent = Directory(trimmedTargetParent);
+    if (!await targetParent.exists()) {
+      throw StateError('目标文件夹不存在');
+    }
+
+    final normSource = trimmedSource.replaceAll('\\', '/');
+    final normTarget = trimmedTargetParent.replaceAll('\\', '/');
+    if (normTarget == normSource || normTarget.startsWith('$normSource/')) {
+      throw ArgumentError('不能将文件夹移动到自身或其子文件夹中');
+    }
+
+    final folderName = trimmedSource.split(RegExp(r'[\\/]')).last;
+    final sep = Platform.pathSeparator;
+    final newPath = '$trimmedTargetParent$sep$folderName';
+    if (newPath == trimmedSource) return trimmedSource;
+
+    if (trimmedSource.toLowerCase() != newPath.toLowerCase() &&
+        await FileSystemEntity.type(newPath, followLinks: false) !=
+            FileSystemEntityType.notFound) {
+      throw StateError('目标文件夹中已存在同名文件夹「$folderName」');
+    }
+
+    await dir.rename(newPath);
+    return newPath;
+  }
+
   /// Opens a native save dialog for a document and ensures proper extension.
   Future<String?> pickSavePath({
     required String suggestedFileName,
