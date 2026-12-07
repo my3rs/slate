@@ -9,8 +9,9 @@ const double kSlateTopBarHeight = 52.0;
 /// when the window is not in native fullscreen (18 + 20*2 + 12 = 70 + 12 gap).
 const double kMacOSTrafficLightInset = 82.0;
 
-/// Transparent hit-test target that lets the user drag the frameless desktop
-/// window or double-click to zoom/maximize.
+/// Hit-test target that lets the user drag the frameless desktop window or
+/// double-click to zoom/maximize while blocking pointer events from leaking
+/// through the floating top bar onto the canvas underneath.
 class WindowDragArea extends StatelessWidget {
   const WindowDragArea({
     super.key,
@@ -22,7 +23,7 @@ class WindowDragArea extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
-      behavior: HitTestBehavior.translucent,
+      behavior: HitTestBehavior.opaque,
       onPanStart: (_) => WindowService.instance.startDragging(),
       onDoubleTap: () => WindowService.instance.handleTitleBarDoubleClick(),
       child: child,

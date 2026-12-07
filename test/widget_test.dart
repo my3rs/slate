@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ui';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:slate/app/slate_shell.dart';
@@ -734,6 +735,87 @@ void main() {
       expect(readDecoration(inactiveTabContainerFinder).color,
           restDecoration.color);
       expect(readDecoration(closeContainerFinder).color, Colors.transparent);
+    });
+
+    testWidgets(
+        'SlateTopBar WindowDragArea drags window without leaking pointer events to canvas',
+        (tester) async {
+      const windowChannel = MethodChannel('slate/window');
+      final windowCalls = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        windowChannel,
+        (call) async {
+          windowCalls.add(call.method);
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger
+            .setMockMethodCallHandler(windowChannel, null),
+      );
+
+      final controller = WorkspaceController(
+        enableAutoSaveTimer: false,
+        loadPersistedState: false,
+      );
+      addTearDown(controller.dispose);
+
+      int canvasPointerDownCount = 0;
+      int canvasPointerMoveCount = 0;
+
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: SlateTheme.light(),
+          home: Scaffold(
+            body: Stack(
+              children: <Widget>[
+                Positioned.fill(
+                  child: Listener(
+                    behavior: HitTestBehavior.opaque,
+                    onPointerDown: (_) => canvasPointerDownCount++,
+                    onPointerMove: (_) => canvasPointerMoveCount++,
+                    child: const SizedBox.expand(),
+                  ),
+                ),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: SlateTopBar(
+                    workspace: controller,
+                    showWindowsCaptionButtons: true,
+                    onOpen: () {},
+                    onSave: () {},
+                    onSaveAs: () {},
+                    onRequestCloseTab: (_) {},
+                    onExportAction: (_) {},
+                    onShowShortcutsHelp: () {},
+                    onOpenSettings: () {},
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      // Drag in the empty title bar space between the tabs and trailing controls.
+      const dragStart = Offset(640, 26);
+      final gesture = await tester.startGesture(
+        dragStart,
+        kind: PointerDeviceKind.mouse,
+      );
+      await gesture.moveBy(const Offset(40, 0));
+      await tester.pump();
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      expect(windowCalls, contains('startDragging'));
+      expect(canvasPointerDownCount, 0);
+      expect(canvasPointerMoveCount, 0);
     });
   });
 
