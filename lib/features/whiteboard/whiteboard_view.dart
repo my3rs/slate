@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -26,6 +28,7 @@ import 'widgets/whiteboard_minimap.dart';
 import 'widgets/whiteboard_property_panel.dart';
 
 enum _WhiteboardContextAction {
+  insertImage,
   duplicate,
   addToLibrary,
   group,
@@ -55,6 +58,7 @@ class WhiteboardView extends StatefulWidget {
     required this.onImportLibrary,
     required this.onExportLibrary,
     this.onExportLibraryItems,
+    this.onPickImages,
   });
 
   final TabDocument document;
@@ -68,6 +72,7 @@ class WhiteboardView extends StatefulWidget {
   final VoidCallback onExportLibrary;
   final Future<void> Function(Set<String> itemIds, {String? suggestedName})?
       onExportLibraryItems;
+  final Future<List<SlateImagePayload>> Function()? onPickImages;
 
   @override
   State<WhiteboardView> createState() => _WhiteboardViewState();
@@ -86,6 +91,8 @@ class _WhiteboardViewState extends State<WhiteboardView> {
   ToolType? _toolBeforeSpace;
   Brightness? _syncedBrightness;
   bool _isMinimapVisible = false;
+  bool _isPickingImages = false;
+  Offset? _lastSecondaryLocalPosition;
 
   @override
   void initState() {
@@ -308,6 +315,65 @@ class _WhiteboardViewState extends State<WhiteboardView> {
     setState(() => _isMinimapVisible = !_isMinimapVisible);
   }
 
+  Future<List<SlateImagePayload>> _pickImagesFromDisk() async {
+    final result = await FilePicker.platform.pickFiles(
+      dialogTitle: '插入图片',
+      type: FileType.image,
+      allowMultiple: true,
+      withData: false,
+    );
+    if (result == null || result.files.isEmpty) {
+      return const <SlateImagePayload>[];
+    }
+
+    final payloads = <SlateImagePayload>[];
+    for (final picked in result.files) {
+      Uint8List? bytes = picked.bytes;
+      if (bytes == null) {
+        final path = picked.path;
+        if (path != null && path.isNotEmpty) {
+          bytes = await File(path).readAsBytes();
+        }
+      }
+      if (bytes != null && bytes.isNotEmpty) {
+        payloads.add(SlateImagePayload(bytes: bytes, filename: picked.name));
+      }
+    }
+    return payloads;
+  }
+
+  Future<void> _insertImage({Offset? sceneCenter}) async {
+    if (!mounted ||
+        _isPickingImages ||
+        widget.workspace.isPresentationMode) {
+      return;
+    }
+    _isPickingImages = true;
+    try {
+      final payloads = widget.onPickImages != null
+          ? await widget.onPickImages!()
+          : await _pickImagesFromDisk();
+      if (!mounted || payloads.isEmpty) return;
+
+      final inserted = await _controller.insertImages(
+        payloads,
+        _canvasSize,
+        sceneCenter: sceneCenter,
+      );
+      if (!mounted || inserted.isEmpty) return;
+      widget.workspace.markDirty(widget.document.id);
+      if (inserted.length > 1) {
+        SlateToast.show(context, '已插入 ${inserted.length} 张图片');
+      }
+    } catch (e) {
+      if (mounted) {
+        SlateToast.show(context, '插入图片失败：$e', isError: true);
+      }
+    } finally {
+      _isPickingImages = false;
+    }
+  }
+
   void _placeLibraryItem(LibraryItem item) {
     final effectiveSize = (_canvasSize.width > 0 && _canvasSize.height > 0)
         ? _canvasSize
@@ -399,6 +465,13 @@ class _WhiteboardViewState extends State<WhiteboardView> {
       ),
       items: <PopupMenuEntry<_WhiteboardContextAction>>[
         slatePopupMenuItem<_WhiteboardContextAction>(
+          value: _WhiteboardContextAction.insertImage,
+          icon: Icons.add_photo_alternate_outlined,
+          label: '插入图片',
+          shortcut: '9',
+        ),
+        kSlateMenuDivider,
+        slatePopupMenuItem<_WhiteboardContextAction>(
           value: _WhiteboardContextAction.duplicate,
           enabled: hasSelection,
           icon: Icons.copy_rounded,
@@ -482,6 +555,12 @@ class _WhiteboardViewState extends State<WhiteboardView> {
 
     if (!mounted || action == null) return;
     switch (action) {
+      case _WhiteboardContextAction.insertImage:
+        final localPos = _lastSecondaryLocalPosition;
+        final sceneCenter = localPos != null
+            ? _controller.editorState.viewport.screenToScene(localPos)
+            : null;
+        unawaited(_insertImage(sceneCenter: sceneCenter));
       case _WhiteboardContextAction.duplicate:
         _controller.duplicateSelected();
       case _WhiteboardContextAction.addToLibrary:
@@ -536,6 +615,7 @@ class _WhiteboardViewState extends State<WhiteboardView> {
               },
               child: _SecondaryPointerGuard(
                 onSecondaryPointerDown: (localPosition) {
+                  _lastSecondaryLocalPosition = localPosition;
                   _controller.beginSecondaryPointerSuppression();
                   if (!isPresentation) {
                     _controller.selectElementAtIfUnselected(localPosition);
@@ -602,6 +682,9 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                             onOpen: widget.onOpen,
                             onExportPng: widget.onExportPng,
                             onExportSvg: widget.onExportSvg,
+                            onImportImage: !isPresentation
+                                ? () => unawaited(_insertImage())
+                                : null,
                             onImportLibrary: widget.onImportLibrary,
                             onExportLibrary: widget.onExportLibrary,
                             onSceneChanged: (_) =>
@@ -843,6 +926,9 @@ class _WhiteboardViewState extends State<WhiteboardView> {
                 center: WhiteboardFloatingToolbar(
                   activeTool: _controller.editorState.activeToolType,
                   onSelectTool: _controller.switchTool,
+                  onInsertImage: !isPresentation
+                      ? () => unawaited(_insertImage())
+                      : null,
                 ),
                 trailing: ListenableBuilder(
                   listenable: Listenable.merge(<Listenable>[

@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:markdraw/markdraw.dart' hide TextAlign;
 import 'package:material_ui/material_ui.dart' hide Element, SelectionOverlay;
@@ -43,6 +44,7 @@ class WhiteboardMinimap extends StatelessWidget {
         final bgColor =
             _parseHexColor(controller.canvasBackgroundColor) ?? fallbackBg;
         final activeElements = scene.activeElements;
+        final resolvedImages = controller.resolveImages();
 
         return CanvasMinimap(
           contentBounds: contentBounds,
@@ -51,12 +53,14 @@ class WhiteboardMinimap extends StatelessWidget {
           repaintToken: Object.hash(
             activeElements.length,
             activeElements.isEmpty ? 0 : activeElements.last.versionNonce,
+            resolvedImages?.length ?? 0,
             bgColor,
           ),
           paintContent: (canvas, mapper) => _paintScene(
             canvas,
             mapper,
             activeElements,
+            resolvedImages: resolvedImages,
             fallbackStroke: fallbackStroke,
           ),
           onNavigateToWorldCenter: (worldCenter) =>
@@ -70,6 +74,7 @@ class WhiteboardMinimap extends StatelessWidget {
     Canvas canvas,
     CanvasMinimapMapper mapper,
     List<Element> elements, {
+    Map<String, ui.Image>? resolvedImages,
     required Color fallbackStroke,
   }) {
     final minStroke = 1.25 / mapper.scale;
@@ -169,8 +174,37 @@ class WhiteboardMinimap extends StatelessWidget {
             ..style = PaintingStyle.stroke
             ..strokeWidth = minStroke,
         );
+      } else if (element is ImageElement) {
+        final dst =
+            Rect.fromLTWH(element.x, element.y, element.width, element.height);
+        final image = resolvedImages?[element.fileId];
+        if (image != null) {
+          final src = Rect.fromLTWH(
+            0,
+            0,
+            image.width.toDouble(),
+            image.height.toDouble(),
+          );
+          final paint = Paint()..filterQuality = FilterQuality.low;
+          if (opacity < 1.0) {
+            paint.color = Color.fromRGBO(0, 0, 0, opacity);
+          }
+          canvas.drawImageRect(image, src, dst, paint);
+        } else {
+          canvas.drawRect(
+            dst,
+            Paint()..color = fallbackStroke.withValues(alpha: opacity * 0.14),
+          );
+          canvas.drawRect(
+            dst,
+            Paint()
+              ..color = fallbackStroke.withValues(alpha: opacity * 0.35)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = minStroke,
+          );
+        }
       } else {
-        // Rectangle, Image, or generic element
+        // Rectangle or generic element
         final rect =
             Rect.fromLTWH(element.x, element.y, element.width, element.height);
         if (fillColor != null) {

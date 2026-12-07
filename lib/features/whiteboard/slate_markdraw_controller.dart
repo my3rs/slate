@@ -1,8 +1,19 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart' hide Element, SelectionOverlay;
 import 'package:markdraw/markdraw.dart' hide TextAlign;
+
+/// Raw image payload ready to be decoded and inserted onto the whiteboard.
+class SlateImagePayload {
+  const SlateImagePayload({
+    required this.bytes,
+    required this.filename,
+  });
+
+  final Uint8List bytes;
+  final String filename;
+}
 
 /// [MarkdrawController] subclass providing Slate-specific whiteboard actions
 /// (grouping, z-order, alignment, locking, secondary-click suppression, etc.).
@@ -221,7 +232,7 @@ class SlateMarkdrawController extends MarkdrawController {
 
   bool bringToFrontSelected() => _applyLayerTransform(LayerUtils.bringToFront);
 
-  /// Applies an [AlignmentUtils] operation to the currently selected elements.
+  /// Aligns the selected elements using an [AlignmentUtils] operation.
   bool alignSelected(List<Element> Function(List<Element>) operation) {
     final elements = selectedElements;
     if (elements.length < 2) return false;
@@ -234,6 +245,220 @@ class SlateMarkdrawController extends MarkdrawController {
       ]),
     );
     return true;
+  }
+
+  /// Decodes and inserts one or more images onto the whiteboard, placing them
+  /// centered at [sceneCenter] (or the current viewport center when omitted),
+  /// selecting the inserted images, and switching to [ToolType.select].
+  ///
+  /// Throws if an image cannot be decoded.
+  Future<List<ImageElement>> insertImages(
+    List<SlateImagePayload> images,
+    Size canvasSize, {
+    Offset? sceneCenter,
+    double maxDimension = 800.0,
+    double cascadeOffset = 24.0,
+  }) async {
+    if (images.isEmpty) return const <ImageElement>[];
+
+    final effectiveSize = (canvasSize.width > 0 && canvasSize.height > 0)
+        ? canvasSize
+        : const Size(800, 600);
+    final baseCenter = sceneCenter ??
+        editorState.viewport.screenToScene(
+          Offset(effectiveSize.width / 2, effectiveSize.height / 2),
+        );
+
+    final results = <ToolResult>[];
+    final inserted = <ImageElement>[];
+    final insertedIds = <ElementId>{};
+    final decodedCacheEntries = <(String, ui.Image)>[];
+
+    try {
+      for (int i = 0; i < images.length; i++) {
+        final payload = images[i];
+        final mimeType = _inferImageMimeType(payload.filename);
+        final fileId = _computeFileId(payload.bytes);
+        final imageFile = ImageFile(mimeType: mimeType, bytes: payload.bytes);
+
+        final codec = await ui.instantiateImageCodec(payload.bytes);
+        late final ui.Image decodedImage;
+        try {
+          final frame = await codec.getNextFrame();
+          decodedImage = frame.image;
+        } finally {
+          codec.dispose();
+        }
+        decodedCacheEntries.add((fileId, decodedImage));
+
+        double width = decodedImage.width.toDouble();
+        double height = decodedImage.height.toDouble();
+        if (width <= 0 || height <= 0) {
+          throw const FormatException('Invalid image dimensions');
+        }
+        if (width > maxDimension || height > maxDimension) {
+          final scale = maxDimension / math.max(width, height);
+          width *= scale;
+          height *= scale;
+        }
+
+        final offsetShift = i * cascadeOffset;
+        final x = baseCenter.dx - width / 2 + offsetShift;
+        final y = baseCenter.dy - height / 2 + offsetShift;
+
+        final element = ImageElement(
+          id: ElementId.generate(),
+          x: x,
+          y: y,
+          width: width,
+          height: height,
+          fileId: fileId,
+          mimeType: mimeType,
+        );
+
+        results.add(AddFileResult(fileId: fileId, file: imageFile));
+        results.add(AddElementResult(element));
+        inserted.add(element);
+        insertedIds.add(element.id);
+      }
+    } catch (_) {
+      for (final (_, img) in decodedCacheEntries) {
+        img.dispose();
+      }
+      rethrow;
+    }
+
+    for (final (fileId, img) in decodedCacheEntries) {
+      super.imageCache.putImage(fileId, img);
+    }
+
+    if (editorState.activeToolType != ToolType.select) {
+      switchTool(ToolType.select);
+    }
+
+    pushHistory();
+    applyResult(
+      CompoundResult(<ToolResult>[
+        ...results,
+        SetSelectionResult(insertedIds),
+      ]),
+    );
+    return inserted;
+  }
+
+  /// Convenience wrapper for inserting a single image.
+  Future<ImageElement?> insertImage(
+    Uint8List bytes,
+    String filename,
+    Size canvasSize, {
+    Offset? sceneCenter,
+  }) async {
+    final inserted = await insertImages(
+      <SlateImagePayload>[SlateImagePayload(bytes: bytes, filename: filename)],
+      canvasSize,
+      sceneCenter: sceneCenter,
+    );
+    return inserted.isEmpty ? null : inserted.first;
+  }
+
+  /// Exports the scene (or current selection) as PNG bytes, ensuring all
+  /// [ImageElement] bitmaps are decoded and passed to [StaticCanvasPainter].
+  @override
+  Future<Uint8List?> exportPng({
+    int scale = 2,
+    bool selectedOnly = true,
+  }) async {
+    final scene = editorState.scene;
+    final selectedIds = selectedOnly && editorState.selectedIds.isNotEmpty
+        ? editorState.selectedIds
+        : null;
+    final bounds = ExportBounds.compute(scene, selectedIds: selectedIds);
+    if (bounds == null) return null;
+
+    final resolved = <String, ui.Image>{...?resolveImages()};
+    final tempDecoded = <ui.Image>[];
+    for (final entry in scene.files.entries) {
+      if (resolved.containsKey(entry.key)) continue;
+      try {
+        final codec = await ui.instantiateImageCodec(entry.value.bytes);
+        try {
+          final frame = await codec.getNextFrame();
+          resolved[entry.key] = frame.image;
+          tempDecoded.add(frame.image);
+        } finally {
+          codec.dispose();
+        }
+      } catch (_) {
+        // Leave missing/corrupt images to fall back to the placeholder renderer.
+      }
+    }
+
+    try {
+      final width = bounds.size.width * scale;
+      final height = bounds.size.height * scale;
+
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
+      final bgColor = parseColor(canvasBackgroundColor);
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, width, height),
+        ui.Paint()..color = bgColor,
+      );
+
+      final viewport = ViewportState(
+        offset: Offset(bounds.left, bounds.top),
+        zoom: scale.toDouble(),
+      );
+      final painter = StaticCanvasPainter(
+        scene: scene,
+        adapter: adapter,
+        viewport: viewport,
+        resolvedImages: resolved.isEmpty ? null : resolved,
+      );
+      painter.paint(canvas, Size(width, height));
+
+      final picture = recorder.endRecording();
+      final image = await picture.toImage(width.ceil(), height.ceil());
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      picture.dispose();
+
+      return byteData?.buffer.asUint8List();
+    } finally {
+      for (final img in tempDecoded) {
+        img.dispose();
+      }
+    }
+  }
+
+  static String _inferImageMimeType(String filename) {
+    final dot = filename.lastIndexOf('.');
+    final ext = dot >= 0 ? filename.substring(dot + 1).toLowerCase() : '';
+    return switch (ext) {
+      'png' => 'image/png',
+      'jpg' || 'jpeg' => 'image/jpeg',
+      'gif' => 'image/gif',
+      'webp' => 'image/webp',
+      'bmp' => 'image/bmp',
+      _ => 'image/png',
+    };
+  }
+
+  /// Deterministic content-addressed hex digest used as an image fileId.
+  static String _computeFileId(Uint8List bytes) {
+    var h1 = 0x811c9dc5;
+    var h2 = 0x9e3779b9;
+    for (int i = 0; i < bytes.length; i++) {
+      final b = bytes[i];
+      h1 ^= b;
+      h1 = (h1 * 0x01000193) & 0xffffffff;
+      h2 ^= (b + (i & 0xff)) & 0xff;
+      h2 = (h2 * 0x01000193) & 0xffffffff;
+    }
+    h1 ^= bytes.length & 0xffffffff;
+    h1 = (h1 * 0x01000193) & 0xffffffff;
+    return '${h1.toRadixString(16).padLeft(8, '0')}'
+        '${h2.toRadixString(16).padLeft(8, '0')}';
   }
 
   @override

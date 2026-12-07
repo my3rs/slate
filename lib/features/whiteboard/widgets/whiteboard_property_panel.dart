@@ -220,6 +220,8 @@ class WhiteboardPropertyPanel extends StatelessWidget {
     }
 
     final isLocked = style.locked == true;
+    final imageOnly =
+        elements.isNotEmpty && elements.every((e) => e is ImageElement);
     final textOnly = elements.isNotEmpty
         ? elements.every((e) => e is TextElement)
         : style.hasText;
@@ -297,6 +299,7 @@ class WhiteboardPropertyPanel extends StatelessWidget {
                                     context,
                                     style: style,
                                     strokeSwatches: strokeSwatches,
+                                    imageOnly: imageOnly,
                                     textOnly: textOnly,
                                     showFullTextProps: showFullTextProps,
                                   ),
@@ -392,9 +395,20 @@ class WhiteboardPropertyPanel extends StatelessWidget {
     BuildContext context, {
     required ElementStyle style,
     required List<({String hex, String label})> strokeSwatches,
+    required bool imageOnly,
     required bool textOnly,
     required bool showFullTextProps,
   }) {
+    if (imageOnly) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          _buildOpacitySection(context, style.opacity),
+        ],
+      );
+    }
+
     final hasBgFill = style.backgroundColor != null &&
         style.backgroundColor != 'transparent';
 

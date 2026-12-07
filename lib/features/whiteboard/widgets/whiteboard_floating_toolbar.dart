@@ -16,10 +16,12 @@ class WhiteboardFloatingToolbar extends StatelessWidget {
     super.key,
     required this.activeTool,
     required this.onSelectTool,
+    this.onInsertImage,
   });
 
   final ToolType activeTool;
   final ValueChanged<ToolType> onSelectTool;
+  final VoidCallback? onInsertImage;
 
   static ({
     IconData? icon,
@@ -122,6 +124,17 @@ class WhiteboardFloatingToolbar extends StatelessWidget {
   Widget build(BuildContext context) {
     final toolButtons = <Widget>[];
     for (final tool in ToolType.values) {
+      if (tool == ToolType.eraser && onInsertImage != null) {
+        toolButtons.add(
+          CanvasToolIconButton(
+            key: const ValueKey<String>('wb_tool_insert_image'),
+            icon: Icons.add_photo_alternate_outlined,
+            tooltip: '插入图片 (9)',
+            iconSize: 19,
+            onPressed: onInsertImage,
+          ),
+        );
+      }
       final meta = _describeTool(tool);
       if (meta == null) continue;
       toolButtons.add(

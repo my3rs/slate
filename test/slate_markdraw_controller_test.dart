@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdraw/markdraw.dart' hide TextAlign;
@@ -446,6 +447,179 @@ void main() {
         expect(tester.takeException(), isNull);
         await tester.tapAt(const Offset(10, 10));
         await tester.pumpAndSettle();
+      },
+    );
+
+    test('insertImages inserts, cascades, undoes, serializes, and exports PNG/SVG',
+        () async {
+      // Valid 1x1 red PNG
+      final pngBytes = Uint8List.fromList(
+        base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+        ),
+      );
+      final controller = SlateMarkdrawController();
+      addTearDown(controller.dispose);
+
+      // Start from a non-select tool to verify automatic switch back to select
+      controller.switchTool(ToolType.freedraw);
+
+      final inserted = await controller.insertImages(
+        <SlateImagePayload>[
+          SlateImagePayload(bytes: pngBytes, filename: 'photo_1.png'),
+          SlateImagePayload(bytes: pngBytes, filename: 'photo_2.png'),
+        ],
+        const Size(800, 600),
+        sceneCenter: const Offset(200, 150),
+      );
+
+      expect(inserted, hasLength(2));
+      expect(controller.editorState.activeToolType, ToolType.select);
+      expect(controller.selectedElements, hasLength(2));
+      expect(controller.editorState.scene.files, hasLength(1)); // deduplicated
+      expect(inserted[1].x - inserted[0].x, closeTo(24.0, 1e-6));
+      expect(inserted[1].y - inserted[0].y, closeTo(24.0, 1e-6));
+
+      // Excalidraw round-trip preserves image elements & embedded file bytes
+      final serialized =
+          controller.serializeScene(format: DocumentFormat.excalidraw);
+      final reloaded = SlateMarkdrawController();
+      addTearDown(reloaded.dispose);
+      reloaded.loadFromContent(serialized, 'board.excalidraw');
+      expect(
+        reloaded.editorState.scene.activeElements.whereType<ImageElement>(),
+        hasLength(2),
+      );
+      expect(reloaded.editorState.scene.files, hasLength(1));
+
+      // Export SVG embeds image data URL and exportPng produces valid PNG bytes
+      final svg = controller.exportSvg(selectedOnly: false);
+      expect(svg, contains('data:image/png;base64,'));
+
+      final exportedPng = await controller.exportPng(
+        scale: 1,
+        selectedOnly: false,
+      );
+      expect(exportedPng, isNotNull);
+      expect(exportedPng!.length, greaterThan(8));
+      // PNG magic header
+      expect(exportedPng.sublist(0, 4), <int>[0x89, 0x50, 0x4E, 0x47]);
+
+      // Undo removes the whole inserted batch
+      controller.undo();
+      expect(controller.editorState.scene.activeElements, isEmpty);
+      controller.redo();
+      expect(controller.editorState.scene.activeElements, hasLength(2));
+    });
+
+    testWidgets(
+      'WhiteboardPropertyPanel hides stroke/fill controls when only images are selected',
+      (tester) async {
+        final pngBytes = Uint8List.fromList(
+          base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+          ),
+        );
+        final controller = SlateMarkdrawController();
+        addTearDown(controller.dispose);
+
+        await tester.runAsync(() async {
+          await controller.insertImage(
+            pngBytes,
+            'sample.png',
+            const Size(800, 600),
+          );
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: SlateTheme.light(),
+            builder: (context, child) {
+              // ignore: deprecated_member_use
+              return MaterialUiCompatibilityBridge(child: child!);
+            },
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topRight,
+                child: WhiteboardPropertyPanel(
+                  controller: controller,
+                  canvasSize: const Size(800, 600),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        expect(find.text('不透明度'), findsOneWidget);
+        expect(find.text('图层顺序'), findsOneWidget);
+        expect(find.text('操作'), findsOneWidget);
+        expect(find.text('描边颜色'), findsNothing);
+        expect(find.text('背景填充'), findsNothing);
+        expect(find.text('手绘风格'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'WhiteboardView toolbar insert image button inserts image and marks document dirty',
+      (tester) async {
+        tester.view.physicalSize = const Size(1200, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final pngBytes = Uint8List.fromList(
+          base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+          ),
+        );
+
+        final workspace = WorkspaceController();
+        addTearDown(workspace.dispose);
+        workspace.createTab(DocumentType.whiteboard);
+        final doc = workspace.activeTab!;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: SlateTheme.light(),
+            builder: (context, child) {
+              // ignore: deprecated_member_use
+              return MaterialUiCompatibilityBridge(child: child!);
+            },
+            home: Scaffold(
+              body: WhiteboardView(
+                document: doc,
+                workspace: workspace,
+                onSave: () {},
+                onSaveAs: () {},
+                onOpen: () {},
+                onExportPng: () {},
+                onExportSvg: () {},
+                onImportLibrary: () {},
+                onExportLibrary: () {},
+                onPickImages: () async => <SlateImagePayload>[
+                  SlateImagePayload(bytes: pngBytes, filename: 'picked.png'),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final insertBtn = find.byKey(const ValueKey<String>('wb_tool_insert_image'));
+        expect(insertBtn, findsOneWidget);
+
+        await tester.runAsync(() async {
+          await tester.tap(insertBtn);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        });
+        await tester.pumpAndSettle();
+
+        final editor = tester.widget<MarkdrawEditor>(find.byType(MarkdrawEditor));
+        final images = editor.controller!.editorState.scene.activeElements
+            .whereType<ImageElement>()
+            .toList();
+        expect(images, hasLength(1));
+        expect(workspace.activeTab!.isDirty, isTrue);
       },
     );
   });
