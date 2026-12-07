@@ -133,7 +133,26 @@ class _MindMapViewState extends State<MindMapView> {
       }
     });
 
+    _controller.addListener(_handleControllerChanged);
+
     HardwareKeyboard.instance.addHandler(_handleHardwareKey);
+  }
+
+  void _handleControllerChanged() {
+    if (!mounted) return;
+    final MindMapInteractionMode nextMode;
+    if (_controller.isSummaryCreationMode) {
+      nextMode = MindMapInteractionMode.creatingSummary;
+    } else if (_controller.isArrowCreationMode) {
+      nextMode = MindMapInteractionMode.creatingArrow;
+    } else if (_interactionMode == MindMapInteractionMode.laser) {
+      nextMode = MindMapInteractionMode.laser;
+    } else {
+      nextMode = MindMapInteractionMode.normal;
+    }
+    if (nextMode != _interactionMode) {
+      setState(() => _interactionMode = nextMode);
+    }
   }
 
   void _registerWorkspaceHooks(WorkspaceController workspace, String tabId) {
@@ -188,6 +207,7 @@ class _MindMapViewState extends State<MindMapView> {
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
+    _controller.removeListener(_handleControllerChanged);
     _eventSub?.cancel();
     _viewportSizeNotifier.dispose();
     widget.workspace.unregisterSerializer(

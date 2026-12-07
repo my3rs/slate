@@ -750,6 +750,28 @@ class MindMapState extends State<MindMapWidget> {
     _controller.updateNode(nodeId, node.copyWith(topic: value));
   }
 
+  void _insertEditNewline() {
+    if (_editingNodeId == null) return;
+    final value = _editController.value;
+    final text = value.text;
+    final selection = value.selection;
+    final int start;
+    final int end;
+    if (selection.isValid) {
+      start = selection.start.clamp(0, text.length);
+      end = selection.end.clamp(0, text.length);
+    } else {
+      start = text.length;
+      end = text.length;
+    }
+    final newText = text.replaceRange(start, end, '\n');
+    _editController.value = TextEditingValue(
+      text: newText,
+      selection: TextSelection.collapsed(offset: start + 1),
+    );
+    _onEditChanged(newText);
+  }
+
   /// Cancel editing and restore original text
   void _cancelEdit() {
     if (_editingNodeId == null) return;
@@ -981,9 +1003,34 @@ class MindMapState extends State<MindMapWidget> {
 
       // Create summary
       onCreateSummary: () {
+        final rootId = _controller.getData().nodeData.id;
+        final currentSelected = _controller.getSelectedNodeIds();
+        final multiSelectedTargets =
+            currentSelected.length > 1 && currentSelected.contains(nodeId)
+            ? currentSelected
+                  .where((id) => id != rootId)
+                  .toList(growable: false)
+            : const <String>[];
+
         _controller.startSummaryCreationMode();
-        // Select the node to start building the summary
-        _controller.toggleSummaryNodeSelection(nodeId);
+        if (multiSelectedTargets.length >= 2) {
+          for (final id in multiSelectedTargets) {
+            _controller.toggleSummaryNodeSelection(id);
+          }
+          try {
+            _controller.createSummaryFromSelection();
+          } catch (e) {
+            debugPrint('Failed to create summary: $e');
+          }
+          return;
+        }
+
+        // Select the node to start building the summary interactively
+        if (multiSelectedTargets.length == 1) {
+          _controller.toggleSummaryNodeSelection(multiSelectedTargets.first);
+        } else if (nodeId != rootId) {
+          _controller.toggleSummaryNodeSelection(nodeId);
+        }
       },
 
       // Focus mode
@@ -1605,9 +1652,10 @@ class MindMapState extends State<MindMapWidget> {
                                 imageCache: Map<String, ui.Image>.unmodifiable(
                                   _decodedNodeImages,
                                 ),
-                                selectedNodeIds: _controller
-                                    .getSelectedNodeIds()
-                                    .toSet(),
+                                selectedNodeIds:
+                                    _controller.isSummaryCreationMode
+                                    ? _controller.summarySelectedNodeIds.toSet()
+                                    : _controller.getSelectedNodeIds().toSet(),
                                 transform: _transform,
                                 draggedNodeId: _dragManager.draggedNodeId,
                                 dragPosition: _dragManager.dragPosition,
@@ -1882,12 +1930,22 @@ class MindMapState extends State<MindMapWidget> {
                             _cancelEdit();
                             return KeyEventResult.handled;
                           }
-                          // Finish on Enter or Tab (allow Shift+Enter for newline
-                          // and let active IME composition handle Enter first).
+                          final isEnterKey =
+                              event.logicalKey == LogicalKeyboardKey.enter ||
+                              event.logicalKey ==
+                                  LogicalKeyboardKey.numpadEnter;
+                          // Insert newline on Shift+Enter (let active IME
+                          // composition handle Enter first).
                           if (!isComposing &&
-                              (event.logicalKey == LogicalKeyboardKey.enter ||
-                                  event.logicalKey ==
-                                      LogicalKeyboardKey.numpadEnter ||
+                              isEnterKey &&
+                              HardwareKeyboard.instance.isShiftPressed) {
+                            _insertEditNewline();
+                            return KeyEventResult.handled;
+                          }
+                          // Finish on Enter or Tab (let active IME composition
+                          // handle Enter first).
+                          if (!isComposing &&
+                              (isEnterKey ||
                                   event.logicalKey == LogicalKeyboardKey.tab) &&
                               !HardwareKeyboard.instance.isShiftPressed) {
                             _finishEdit();

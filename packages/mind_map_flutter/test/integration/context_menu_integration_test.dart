@@ -286,6 +286,177 @@ void main() {
       
       expect(controller.getData().nodeData.children.length, 3);
     });
+
+    testWidgets(
+      'context menu create summary should summarize all multi-selected nodes',
+      (tester) async {
+        final child1 = NodeData.create(topic: 'Child 1');
+        final child2 = NodeData.create(topic: 'Child 2');
+        final child3 = NodeData.create(topic: 'Child 3');
+        final parent = NodeData.create(
+          topic: 'Parent',
+          children: [child1, child2, child3],
+        );
+        final data = MindMapData(
+          nodeData: NodeData.create(topic: 'Root', children: [parent]),
+          theme: MindMapTheme.light,
+        );
+        final controller = MindMapController(
+          initialData: data,
+          config: const MindMapConfig(locale: MindMapLocale.zh),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MindMapWidget(
+                initialData: data,
+                controller: controller,
+                config: const MindMapConfig(locale: MindMapLocale.zh),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        controller.centerView(duration: Duration.zero);
+        await tester.pumpAndSettle();
+
+        // Select multiple sibling nodes
+        controller.selectionManager.selectNodes([child1.id, child3.id]);
+        await tester.pumpAndSettle();
+
+        // Right-click on one of the selected nodes
+        final state = tester.state<MindMapState>(find.byType(MindMapWidget));
+        final child1Center = MatrixUtils.transformPoint(
+          state.transform,
+          state.nodeLayouts[child1.id]!.bounds.center,
+        );
+        final widgetOrigin = tester.getTopLeft(find.byType(MindMapWidget));
+        await tester.longPressAt(widgetOrigin + child1Center);
+        await tester.pumpAndSettle();
+
+        expect(find.text('创建摘要'), findsOneWidget);
+        await tester.tap(find.text('创建摘要'));
+        await tester.pumpAndSettle();
+
+        final summaries = controller.getData().summaries;
+        expect(summaries, hasLength(1));
+        expect(summaries.first.parentNodeId, parent.id);
+        expect(summaries.first.startIndex, 0);
+        expect(summaries.first.endIndex, 2);
+        expect(controller.isSummaryCreationMode, isFalse);
+      },
+    );
+
+    testWidgets(
+      'context menu create summary should ignore root when multi-selected with non-root nodes',
+      (tester) async {
+        final child1 = NodeData.create(topic: 'Child 1');
+        final child2 = NodeData.create(topic: 'Child 2');
+        final root = NodeData.create(
+          topic: 'Root',
+          children: [child1, child2],
+        );
+        final data = MindMapData(
+          nodeData: root,
+          theme: MindMapTheme.light,
+        );
+        final controller = MindMapController(
+          initialData: data,
+          config: const MindMapConfig(locale: MindMapLocale.zh),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MindMapWidget(
+                initialData: data,
+                controller: controller,
+                config: const MindMapConfig(locale: MindMapLocale.zh),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        controller.centerView(duration: Duration.zero);
+        await tester.pumpAndSettle();
+
+        controller.selectionManager.selectNodes([root.id, child1.id, child2.id]);
+        await tester.pumpAndSettle();
+
+        final state = tester.state<MindMapState>(find.byType(MindMapWidget));
+        final child1Center = MatrixUtils.transformPoint(
+          state.transform,
+          state.nodeLayouts[child1.id]!.bounds.center,
+        );
+        final widgetOrigin = tester.getTopLeft(find.byType(MindMapWidget));
+        await tester.longPressAt(widgetOrigin + child1Center);
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('创建摘要'));
+        await tester.pumpAndSettle();
+
+        final summaries = controller.getData().summaries;
+        expect(summaries, hasLength(1));
+        expect(summaries.first.parentNodeId, root.id);
+        expect(summaries.first.startIndex, 0);
+        expect(summaries.first.endIndex, 1);
+        expect(controller.isSummaryCreationMode, isFalse);
+      },
+    );
+
+    testWidgets(
+      'context menu create summary on single node enters interactive mode with that node selected',
+      (tester) async {
+        final child1 = NodeData.create(topic: 'Child 1');
+        final child2 = NodeData.create(topic: 'Child 2');
+        final data = MindMapData(
+          nodeData: NodeData.create(topic: 'Root', children: [child1, child2]),
+          theme: MindMapTheme.light,
+        );
+        final controller = MindMapController(
+          initialData: data,
+          config: const MindMapConfig(locale: MindMapLocale.zh),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MindMapWidget(
+                initialData: data,
+                controller: controller,
+                config: const MindMapConfig(locale: MindMapLocale.zh),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        controller.centerView(duration: Duration.zero);
+        await tester.pumpAndSettle();
+
+        controller.selectionManager.selectNode(child1.id);
+        await tester.pumpAndSettle();
+
+        final state = tester.state<MindMapState>(find.byType(MindMapWidget));
+        final child1Center = MatrixUtils.transformPoint(
+          state.transform,
+          state.nodeLayouts[child1.id]!.bounds.center,
+        );
+        final widgetOrigin = tester.getTopLeft(find.byType(MindMapWidget));
+        await tester.longPressAt(widgetOrigin + child1Center);
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('创建摘要'));
+        await tester.pumpAndSettle();
+
+        expect(controller.isSummaryCreationMode, isTrue);
+        expect(controller.summarySelectedNodeIds, [child1.id]);
+        expect(controller.getData().summaries, isEmpty);
+      },
+    );
   });
 }
 
