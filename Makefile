@@ -106,7 +106,7 @@ endif
 	@mkdir -p "$(WIN_STAGE_DIR)"
 	@cp -R "$(WIN_BUILD_DIR)/." "$(WIN_STAGE_DIR)/"
 	@echo "==> [3/3] Compressing portable package to $(WIN_ZIP_OUT)..."
-	@powershell -NoProfile -Command "Compress-Archive -Path '$(WIN_STAGE_DIR)/*' -DestinationPath '$(WIN_ZIP_OUT)' -Force"
+	@powershell -NoProfile -Command "Compress-Archive -Path '$(WIN_STAGE_DIR)' -DestinationPath '$(WIN_ZIP_OUT)' -Force"
 	@echo "Done:"
 	@echo "  DIR: $(WIN_STAGE_DIR)"
 	@echo "  ZIP: $(WIN_ZIP_OUT)"
