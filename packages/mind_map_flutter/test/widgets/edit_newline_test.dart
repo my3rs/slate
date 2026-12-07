@@ -48,7 +48,9 @@ void main() {
         expect(textFieldFinder, findsOneWidget);
 
         final textFieldBefore = tester.widget<TextField>(textFieldFinder);
-        expect(textFieldBefore.maxLines, 1);
+        expect(textFieldBefore.maxLines, isNull);
+        expect(textFieldBefore.keyboardType, TextInputType.multiline);
+        expect(textFieldBefore.textInputAction, TextInputAction.newline);
 
         // Move caret to end of text
         final editController = textFieldBefore.controller!;
@@ -60,15 +62,13 @@ void main() {
         // Press Shift+Enter to insert newline
         await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        // Simulate platform TextInputAction.newline arriving from Windows TextInputPlugin
+        await tester.testTextInput.receiveAction(TextInputAction.newline);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
         await tester.pumpAndSettle();
 
         expect(editController.text, 'Line 1\n');
         expect(editController.selection, const TextSelection.collapsed(offset: 7));
-
-        // TextField should switch to multiline mode
-        final textFieldAfter = tester.widget<TextField>(textFieldFinder);
-        expect(textFieldAfter.maxLines, isNull);
 
         // Append second line and commit with Enter
         await tester.enterText(textFieldFinder, 'Line 1\nLine 2');

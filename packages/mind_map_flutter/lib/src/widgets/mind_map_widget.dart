@@ -1955,7 +1955,9 @@ class MindMapState extends State<MindMapWidget> {
                         return KeyEventResult.ignored;
                       },
                       child: SizedBox(
-                        width: scaledWidth,
+                        width: shouldWrap
+                            ? scaledWidth
+                            : scaledWidth + scaledCaretReserve,
                         height: scaledHeight,
                         child: Padding(
                           padding: editFieldPadding,
@@ -1968,13 +1970,9 @@ class MindMapState extends State<MindMapWidget> {
                               mouseCursor: SystemMouseCursors.text,
                               enableInteractiveSelection: true,
                               minLines: 1,
-                              maxLines: shouldWrap ? null : 1,
-                              keyboardType: shouldWrap
-                                  ? TextInputType.multiline
-                                  : TextInputType.text,
-                              textInputAction: shouldWrap
-                                  ? TextInputAction.newline
-                                  : TextInputAction.done,
+                              maxLines: null,
+                              keyboardType: TextInputType.multiline,
+                              textInputAction: TextInputAction.newline,
                               textAlign: TextAlign.left,
                               textAlignVertical: TextAlignVertical.top,
                               style: measureTextStyle.copyWith(
@@ -1998,12 +1996,14 @@ class MindMapState extends State<MindMapWidget> {
                               cursorWidth: 1.0,
                               onChanged: _onEditChanged,
                               onSubmitted: (_) {
-                                if (_editingNodeId != null) {
+                                if (_editingNodeId != null &&
+                                    !HardwareKeyboard.instance.isShiftPressed) {
                                   _finishEdit();
                                 }
                               },
                               onEditingComplete: () {
-                                if (_editingNodeId != null) {
+                                if (_editingNodeId != null &&
+                                    !HardwareKeyboard.instance.isShiftPressed) {
                                   _finishEdit();
                                 }
                               },
