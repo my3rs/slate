@@ -68,6 +68,20 @@ void FlutterWindow::SetupWindowChannel() {
         if (method == "startDragging") {
           ReleaseCapture();
           SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+          // Windows' modal move loop consumes WM_LBUTTONUP when the user
+          // releases the mouse button. Post a synthetic WM_LBUTTONUP to the
+          // Flutter child view so the engine's pointer state does not stay
+          // stuck as pressed after window dragging finishes.
+          const int primary_vk =
+              GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+          if (flutter_controller_ && flutter_controller_->view() &&
+              (GetAsyncKeyState(primary_vk) & 0x8000) == 0) {
+            HWND flutter_hwnd = flutter_controller_->view()->GetNativeWindow();
+            POINT pt{};
+            GetCursorPos(&pt);
+            ScreenToClient(flutter_hwnd, &pt);
+            PostMessage(flutter_hwnd, WM_LBUTTONUP, 0, MAKELPARAM(pt.x, pt.y));
+          }
           result->Success();
         } else if (method == "handleTitleBarDoubleClick" ||
                    method == "toggleMaximize") {
