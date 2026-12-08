@@ -247,6 +247,20 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('凭据加密与设备信任'), findsOneWidget);
       expect(find.text('信任当前设备'), findsOneWidget);
+
+      // Switch to About
+      await tester.tap(find.text('关于 Slate'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('v${SlateSettingsDialog.resolveAppVersion()}'),
+        findsOneWidget,
+      );
+      expect(SlateSettingsDialog.resolveAppVersion('v1.2.3'), '1.2.3');
+      expect(
+        SlateSettingsDialog.resolveAppVersion('V1.2.3-beta.1'),
+        '1.2.3-beta.1',
+      );
+      expect(SlateSettingsDialog.resolveAppVersion(''), '0.1.0');
     });
   });
 

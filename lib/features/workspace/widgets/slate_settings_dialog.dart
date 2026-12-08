@@ -27,6 +27,22 @@ class SlateSettingsDialog extends StatefulWidget {
   final WorkspaceController workspace;
   final SettingsSection initialSection;
 
+  /// Compile-time app version injected via `--dart-define=APP_VERSION=...`.
+  static const String _rawAppVersion = String.fromEnvironment(
+    'APP_VERSION',
+    defaultValue: '0.1.0',
+  );
+
+  /// Normalizes a version string by trimming whitespace and stripping any
+  /// leading `v`/`V` prefix, falling back to `'0.1.0'` when empty.
+  static String resolveAppVersion([String raw = _rawAppVersion]) {
+    var normalized = raw.trim();
+    if (normalized.startsWith('v') || normalized.startsWith('V')) {
+      normalized = normalized.substring(1).trim();
+    }
+    return normalized.isEmpty ? '0.1.0' : normalized;
+  }
+
   static Future<void> show(
     BuildContext context, {
     required WorkspaceController workspace,
@@ -801,7 +817,7 @@ class _SlateSettingsDialogState extends State<SlateSettingsDialog> {
   }
 
   Widget _buildAboutSection(BuildContext context) {
-    const appVersion = '0.1.0';
+    final appVersion = SlateSettingsDialog.resolveAppVersion();
     const logoAssetPath = 'assets/logo/slate_logo.png';
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
