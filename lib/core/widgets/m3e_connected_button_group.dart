@@ -34,6 +34,7 @@ class M3EConnectedButtonGroup<T> extends StatelessWidget {
     this.expand = true,
     this.height = 32.0,
     this.unselectedColor,
+    this.horizontalPadding,
   });
 
   final List<M3EConnectedButtonItem<T>> items;
@@ -42,6 +43,7 @@ class M3EConnectedButtonGroup<T> extends StatelessWidget {
   final bool expand;
   final double height;
   final Color? unselectedColor;
+  final double? horizontalPadding;
 
   @override
   Widget build(BuildContext context) {
@@ -56,8 +58,10 @@ class M3EConnectedButtonGroup<T> extends StatelessWidget {
         isFirst: i == 0,
         isLast: i == items.length - 1,
         isSelected: selectedValue != null && item.value == selectedValue,
+        expand: expand,
         height: height,
         unselectedColor: unselectedColor,
+        horizontalPadding: horizontalPadding,
         onTap: () => onSelected(item.value),
       );
       children.add(expand ? Expanded(child: tile) : tile);
@@ -76,8 +80,10 @@ class _ConnectedSegmentButton<T> extends StatefulWidget {
     required this.isFirst,
     required this.isLast,
     required this.isSelected,
+    required this.expand,
     required this.height,
     required this.unselectedColor,
+    required this.horizontalPadding,
     required this.onTap,
   });
 
@@ -85,8 +91,10 @@ class _ConnectedSegmentButton<T> extends StatefulWidget {
   final bool isFirst;
   final bool isLast;
   final bool isSelected;
+  final bool expand;
   final double height;
   final Color? unselectedColor;
+  final double? horizontalPadding;
   final VoidCallback onTap;
 
   @override
@@ -191,7 +199,8 @@ class _ConnectedSegmentButtonState<T>
             borderRadius: borderRadius,
             child: Padding(
               padding: EdgeInsets.symmetric(
-                horizontal: hasLabel ? 10 : 6,
+                horizontal: widget.horizontalPadding ??
+                    (widget.expand ? 4 : (hasLabel ? 10 : 6)),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,

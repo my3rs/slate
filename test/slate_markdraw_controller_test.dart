@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdraw/markdraw.dart' hide TextAlign;
@@ -594,6 +595,17 @@ void main() {
         await pumpPanel();
         expect(find.text('字体'), findsOneWidget);
         expect(find.text('文字对齐'), findsOneWidget);
+        for (final label in const <String>['小', '中', '大', '特大']) {
+          final finder = find.text(label);
+          expect(finder, findsOneWidget);
+          final paragraph = tester.renderObject<RenderParagraph>(finder);
+          expect(
+            paragraph.didExceedMaxLines,
+            isFalse,
+            reason: 'Font size label "$label" should fit without ellipsis',
+          );
+          expect(paragraph.size.width, greaterThan(0));
+        }
         expect(tester.takeException(), isNull);
 
         // Tap "更多字体" to verify FontPickerOverlay opens cleanly
