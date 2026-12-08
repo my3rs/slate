@@ -14,6 +14,7 @@ endif
 APP_NAME    := Slate
 BINARY_NAME := slate
 VERSION     := $(shell sed -n 's/^version:[[:space:]]*\([^+[:space:]]*\).*/\1/p' pubspec.yaml)
+BUILD_NAME  := $(firstword $(subst -, ,$(VERSION)))
 DIST_DIR    := dist
 
 UNAME_S     := $(shell uname -s 2>/dev/null || echo Windows)
@@ -65,9 +66,9 @@ endif
 	@if [ "$(UNAME_M)" != "arm64" ]; then \
 		echo "Warning: current host arch is '$(UNAME_M)', not Apple Silicon (arm64)."; \
 	fi
-	@echo "==> [1/3] Fetching dependencies & building macOS release (arm64)..."
+	@echo "==> [1/3] Fetching dependencies & building macOS release (arm64, v$(VERSION))..."
 	@flutter pub get
-	@flutter build macos --release
+	@flutter build macos --release --build-name="$(BUILD_NAME)" --dart-define=APP_VERSION="$(VERSION)"
 	@echo "==> [2/3] Copying .app bundle to $(MACOS_APP_OUT)..."
 	@mkdir -p "$(DIST_DIR)"
 	@rm -rf "$(MACOS_APP_OUT)" "$(DMG_STAGING)" "$(MACOS_DMG_OUT)"
@@ -97,9 +98,9 @@ ifneq (,$(filter $(UNAME_S),Darwin Linux))
 	@echo "Error: 'make windows' must be executed on Windows."
 	@exit 1
 endif
-	@echo "==> [1/3] Fetching dependencies & building Windows x86_64 release..."
+	@echo "==> [1/3] Fetching dependencies & building Windows x86_64 release (v$(VERSION))..."
 	@flutter pub get
-	@flutter build windows --release
+	@flutter build windows --release --build-name="$(BUILD_NAME)" --dart-define=APP_VERSION="$(VERSION)"
 	@echo "==> [2/3] Staging portable bundle at $(WIN_STAGE_DIR)..."
 	@mkdir -p "$(DIST_DIR)"
 	@rm -rf "$(WIN_STAGE_DIR)" "$(WIN_ZIP_OUT)"

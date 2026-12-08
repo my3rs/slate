@@ -110,9 +110,12 @@ jobs:
 
       - name: Fetch dependencies & build Windows x64 release
         shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
+          $buildName = ($env:VERSION -split '-')[0]
           flutter pub get
-          flutter build windows --release
+          flutter build windows --release --build-name="$buildName" --dart-define="APP_VERSION=$env:VERSION"
 
       - name: Package Windows x64 portable ZIP
         shell: pwsh
