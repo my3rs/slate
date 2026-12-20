@@ -1,6 +1,6 @@
 import 'dart:ui';
 import 'dart:math' as math;
-import 'package:flutter/material.dart'
+import 'package:material_ui/material_ui.dart'
     show
         TextPainter,
         TextSpan,
@@ -360,8 +360,6 @@ class LayoutEngine {
     final lineMetrics = textPainter.computeLineMetrics();
     final maxTextLineWidth = _maxLineWidth(lineMetrics);
     final inlineWidth = leadingIconsSpace + maxTextLineWidth;
-    const extrasWrapped = false;
-    const lastLineHeight = 0.0;
 
     // Tags layout (inline-block spans with wrapping)
     double maxTagsLineWidth = 0.0;
@@ -425,8 +423,7 @@ class LayoutEngine {
     }
 
     // Height calculation
-    double contentHeight =
-        textPainter.height + (extrasWrapped ? lastLineHeight : 0.0);
+    double contentHeight = textPainter.height;
     contentHeight += imageFlow.totalHeight;
     if (tagLines > 0) {
       const tagFontSize = 12.0;

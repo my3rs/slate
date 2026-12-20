@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../models/node_data.dart';
 import '../models/image_data.dart';
 import '../models/mind_map_theme.dart';
@@ -707,8 +707,6 @@ class NodeRenderer {
     final lineMetrics = textPainter.computeLineMetrics();
     final maxTextLineWidth = _maxLineWidth(lineMetrics);
     final inlineWidth = leadingIconsSpace + maxTextLineWidth;
-    const extrasWrapped = false;
-    const lastLineHeight = 0.0;
 
     // Tags layout (inline-block spans with wrapping)
     double maxTagsLineWidth = 0.0;
@@ -770,8 +768,7 @@ class NodeRenderer {
       width = math.min(width, maxBoxWidth);
     }
 
-    double contentHeight =
-        textPainter.height + (extrasWrapped ? lastLineHeight : 0.0);
+    double contentHeight = textPainter.height;
     contentHeight += imageFlow.totalHeight;
     if (tagLines > 0) {
       const tagFontSize = 12.0;
