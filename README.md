@@ -37,19 +37,34 @@ flutter pub get
 ### 3. 启动应用
 
 ```bash
-# 使用 Makefile 自动识别当前平台并以 Debug 模式启动，支持热重载
-make run
+# 使用 Makefile 自动识别当前平台并以 Debug 模式启动，支持热重载 ('r') / 热重启 ('R')
+make dev
 
 # 或直接指定平台
-flutter run -d macos
-flutter run -d windows
+make dev-macos
+make dev-windows
 ```
 
-### 4. 代码检查、测试与打包
+### 4. 代码检查、测试、远程编译发布与安装
 
 ```bash
-make analyze   # flutter analyze
-make test      # flutter test
-make macOS     # 构建 Apple Silicon arm64 .app 与 .dmg -> dist/
-make windows   # 构建 Windows x86_64 便携版目录与 .zip -> dist/
+# 质量检查与测试
+make analyze          # 运行 Flutter/Dart 静态分析
+make test             # 并行运行静态分析与多核单元测试
+
+# GitHub Actions 远程编译、发布与安装 (依赖 gh CLI，无需本地编译)
+make release          # 默认 patch 自动递增，打标推送并由 GitHub Actions 编译发布 (支持 patch/minor/major、VERSION=x.y.z、DRY_RUN=1)
+make release list     # 列出 GitHub 远程 Release 列表
+make ci-build         # 触发 GitHub Actions 远程编译 macOS DMG 与 Windows ZIP (不发布 Release)
+make ci-status        # 查看最近的 GitHub Actions 构建任务状态
+make ci-download      # 下载 GitHub Actions 构建产物到 dist/
+make install-release  # 从 GitHub Release 下载 macOS DMG、校验 SHA256 并安装到 /Applications/Slate.app
+
+# 本地构建与安装 (CI 复用或离线本地使用)
+make build            # 自动检测当前平台本地编译 Release
+make dmg              # 本地构建 Apple Silicon arm64 .app 与 .dmg -> dist/ (别名: make macOS)
+make windows          # 本地构建 Windows x86_64 便携版目录与 .zip -> dist/
+make install          # 本地编译 macOS Release 并安装到 /Applications/Slate.app
+make run              # 本地编译并启动 macOS Release 客户端
+make clean            # 清理构建产物与历史缓存
 ```
