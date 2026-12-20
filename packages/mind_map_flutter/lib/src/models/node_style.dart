@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Node style properties
 @immutable
@@ -51,7 +51,8 @@ class NodeStyle {
       if (fontFamily != null) 'fontFamily': fontFamily,
       if (color != null) 'color': color!.toARGB32(),
       if (background != null) 'background': background!.toARGB32(),
-      if (fontWeight != null) 'fontWeight': fontWeight!.index,
+      if (fontWeight != null)
+        'fontWeight': FontWeight.values.indexOf(fontWeight!),
       if (width != null) 'width': width,
       if (textDecoration != null) 'textDecoration': textDecoration!.toString(),
     };
