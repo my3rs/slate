@@ -1,5 +1,5 @@
 import 'dart:math';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:mind_map_flutter/mind_map_flutter.dart';
 
 final _random = Random();

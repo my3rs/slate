@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../layout/node_layout.dart';
 import '../models/layout_direction.dart';
 import '../models/mind_map_theme.dart';
