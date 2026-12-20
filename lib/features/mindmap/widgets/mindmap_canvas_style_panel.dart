@@ -8,9 +8,9 @@ import '../../../core/theme/slate_tokens.dart';
 class MindMapStylePresets {
   const MindMapStylePresets._();
 
-  static final MindMapTheme techBlue = MindMapTheme(
+  static const MindMapTheme techBlue = MindMapTheme(
     name: 'tech_blue',
-    palette: const <Color>[
+    palette: <Color>[
       Color(0xFF2563EB),
       Color(0xFF0284C7),
       Color(0xFF0D9488),
@@ -18,7 +18,7 @@ class MindMapStylePresets {
       Color(0xFF7C3AED),
       Color(0xFF0891B2),
     ],
-    variables: const ThemeVariables(
+    variables: ThemeVariables(
       nodeGapX: 30.0,
       nodeGapY: 10.0,
       mainGapX: 65.0,
@@ -42,9 +42,9 @@ class MindMapStylePresets {
     ),
   );
 
-  static final MindMapTheme forestMint = MindMapTheme(
+  static const MindMapTheme forestMint = MindMapTheme(
     name: 'forest_mint',
-    palette: const <Color>[
+    palette: <Color>[
       Color(0xFF047857),
       Color(0xFF0D9488),
       Color(0xFF16A34A),
@@ -52,7 +52,7 @@ class MindMapStylePresets {
       Color(0xFF0F766E),
       Color(0xFF059669),
     ],
-    variables: const ThemeVariables(
+    variables: ThemeVariables(
       nodeGapX: 30.0,
       nodeGapY: 10.0,
       mainGapX: 65.0,
@@ -76,9 +76,9 @@ class MindMapStylePresets {
     ),
   );
 
-  static final MindMapTheme warmAmber = MindMapTheme(
+  static const MindMapTheme warmAmber = MindMapTheme(
     name: 'warm_amber',
-    palette: const <Color>[
+    palette: <Color>[
       Color(0xFFD97706),
       Color(0xFFEA580C),
       Color(0xFFCA8A04),
@@ -86,7 +86,7 @@ class MindMapStylePresets {
       Color(0xFFB45309),
       Color(0xFFDC2626),
     ],
-    variables: const ThemeVariables(
+    variables: ThemeVariables(
       nodeGapX: 30.0,
       nodeGapY: 10.0,
       mainGapX: 65.0,

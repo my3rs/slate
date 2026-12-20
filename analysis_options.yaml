@@ -3,6 +3,7 @@ analyzer:
     - build/**
     - windows/**
     - macos/**
+    - packages/mind_map_flutter/example/**
 include: package:flutter_lints/flutter.yaml
 
 linter:

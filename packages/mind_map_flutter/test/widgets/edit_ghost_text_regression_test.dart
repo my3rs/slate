@@ -1,11 +1,8 @@
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mind_map_flutter/mind_map_flutter.dart';
-import 'package:mind_map_flutter/src/layout/layout_engine.dart';
-import 'package:mind_map_flutter/src/rendering/mind_map_painter.dart';
-import 'package:mind_map_flutter/src/rendering/node_renderer.dart';
 
 class _ParagraphCountingCanvas implements Canvas {
   int paragraphCount = 0;

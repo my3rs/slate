@@ -152,7 +152,7 @@ test:
 	@set -e; \
 		[ -f .dart_tool/package_config.json ] || flutter pub get; \
 		ANALYZE_LOG=$$(mktemp); \
-		((command -v dart >/dev/null 2>&1 && dart analyze || flutter analyze --no-pub) >"$$ANALYZE_LOG" 2>&1; echo $$? >"$$ANALYZE_LOG.code") & \
+		((if command -v dart >/dev/null 2>&1; then dart analyze; else flutter analyze --no-pub; fi) >"$$ANALYZE_LOG" 2>&1; echo $$? >"$$ANALYZE_LOG.code") & \
 		ANALYZE_PID=$$!; \
 		TEST_CODE=0; \
 		flutter test --no-pub --concurrency=$(NCPU) || TEST_CODE=$$?; \

@@ -174,7 +174,7 @@ class SimpleMindMapAdapter implements MindMapFormatAdapter {
     final warnings = <String>[];
     final rootNode = nativeJson['nodeData'];
     if (rootNode is! Map<String, dynamic>) {
-      return MindMapConversionResult<Map<String, dynamic>>(
+      return const MindMapConversionResult<Map<String, dynamic>>(
         data: <String, dynamic>{
           'root': <String, dynamic>{
             'data': <String, dynamic>{'text': '空白导图'},
@@ -186,7 +186,7 @@ class SimpleMindMapAdapter implements MindMapFormatAdapter {
             'config': <String, dynamic>{},
           },
         },
-        report: const ConversionReport(
+        report: ConversionReport(
           warnings: <String>['源导图缺少 nodeData 根节点，已导出为空白结构'],
         ),
       );
