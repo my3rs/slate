@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 import 'dart:convert';
 import 'dart:ui' as ui;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart';
 import '../models/mind_map_data.dart';
@@ -2186,52 +2186,56 @@ class MindMapState extends State<MindMapWidget> {
       child: TextFieldTapRegion(
         child: MouseRegion(
           cursor: SystemMouseCursors.text,
-          child: Container(
+          child: SizedBox(
             width: scaledWidth,
             height: scaledHeight,
-            decoration: BoxDecoration(
-              color: bgColor,
-              border: Border.all(color: borderColor, width: 1.0),
-              borderRadius: BorderRadius.circular(4.0 * scale),
-            ),
-            alignment: Alignment.center,
-            child: MediaQuery.withNoTextScaling(
-              child: TextField(
-                controller: _arrowEditController,
-                focusNode: _arrowEditFocusNode,
-                autofocus: true,
-                showCursor: true,
-                mouseCursor: SystemMouseCursors.text,
-                enableInteractiveSelection: true,
-                minLines: 1,
-                maxLines: 1,
-                keyboardType: TextInputType.text,
-                textInputAction: TextInputAction.done,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  inherit: false,
-                  color: textColor,
-                  fontSize: scaledFontSize,
-                  fontWeight: FontWeight.w500,
-                  letterSpacing: 0.0,
-                  wordSpacing: 0.0,
-                  textBaseline: TextBaseline.alphabetic,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: bgColor,
+                border: Border.all(color: borderColor, width: 1.0),
+                borderRadius: BorderRadius.circular(4.0 * scale),
+              ),
+              child: Align(
+                alignment: Alignment.center,
+                child: MediaQuery.withNoTextScaling(
+                  child: TextField(
+                    controller: _arrowEditController,
+                    focusNode: _arrowEditFocusNode,
+                    autofocus: true,
+                    showCursor: true,
+                    mouseCursor: SystemMouseCursors.text,
+                    enableInteractiveSelection: true,
+                    minLines: 1,
+                    maxLines: 1,
+                    keyboardType: TextInputType.text,
+                    textInputAction: TextInputAction.done,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      inherit: false,
+                      color: textColor,
+                      fontSize: scaledFontSize,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: 0.0,
+                      wordSpacing: 0.0,
+                      textBaseline: TextBaseline.alphabetic,
+                    ),
+                    strutStyle: StrutStyle.disabled,
+                    scrollPadding: EdgeInsets.zero,
+                    decoration: const InputDecoration(
+                      border: InputBorder.none,
+                      isDense: true,
+                      isCollapsed: true,
+                      contentPadding: EdgeInsets.zero,
+                    ),
+                    cursorColor: textColor,
+                    cursorHeight: scaledFontSize,
+                    cursorWidth: 1.0,
+                    onChanged: (_) => setState(() {}),
+                    onTapOutside: (_) => _finishArrowEdit(),
+                    onSubmitted: (_) => _finishArrowEdit(),
+                    onEditingComplete: _finishArrowEdit,
+                  ),
                 ),
-                strutStyle: StrutStyle.disabled,
-                scrollPadding: EdgeInsets.zero,
-                decoration: const InputDecoration(
-                  border: InputBorder.none,
-                  isDense: true,
-                  isCollapsed: true,
-                  contentPadding: EdgeInsets.zero,
-                ),
-                cursorColor: textColor,
-                cursorHeight: scaledFontSize,
-                cursorWidth: 1.0,
-                onChanged: (_) => setState(() {}),
-                onTapOutside: (_) => _finishArrowEdit(),
-                onSubmitted: (_) => _finishArrowEdit(),
-                onEditingComplete: _finishArrowEdit,
               ),
             ),
           ),
